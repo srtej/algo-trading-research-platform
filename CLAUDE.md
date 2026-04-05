@@ -69,6 +69,16 @@ See `docs/decisions.md` (2026-04-05 entry) for full rationale.
 - `data/raw/` — immutable source data (prices, constituents)
 - `data/processed/` — derived datasets (features in `data/processed/features/`, model results in `data/processed/models/`)
 - `data/cache/` — throwaway intermediates
+- `tests/` — pytest unit tests (run with `python3 -m pytest tests/ -v`)
+  - `conftest.py` — shared fixtures (synthetic OHLCV data, modeling matrices)
+  - `test_config.py` — config merge/validation
+  - `test_indicators.py` — all indicator functions (math, shapes, no-lookahead, edge cases)
+  - `test_targets.py` — forward return/direction targets
+  - `test_pipeline.py` — feature pipeline orchestration
+  - `test_walk_forward.py` — walk-forward CV splitter (temporal integrity, embargo, expanding/sliding)
+  - `test_stage1.py` — Stage 1 Lasso/Elastic Net feature selection
+  - `test_stage2.py` — Stage 2 gradient boosting + SHAP
+  - `test_bias.py` — cross-cutting bias/leakage integration tests
 - `docs/` — methodology and user documentation
   - `docs/data_collection_approach.md` — detailed methodology, bias mitigation, data format spec
   - `docs/feature_engineering.md` — feature catalog, two-stage modeling approach, overfitting safeguards

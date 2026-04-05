@@ -69,6 +69,14 @@ Records key decisions and their rationale so they don't get re-debated in future
 - **Decision**: Carry both fwd_ret_6 (30-min) and fwd_ret_12 (60-min) as primary targets.
 - **Why**: Multi-horizon comparison on AAPL showed: 15-min (R²=0.007, noisy), 30-min (R²=0.011, best linear R²), 60-min (R²=0.009, similar with only 13 features), 120-min (R²≈0, no linear signal). 30-min is strongest; 60-min is interesting for its sparse feature set (less overfitting risk). 120-min may only show signal via nonlinear models or cross-sectional analysis.
 
+## 2026-04-05: Fix VWAP deviation pandas compatibility bug
+- **Decision**: Rewrote `compute_vwap_deviation` to use `groupby().cumsum()` instead of `groupby.apply(...).droplevel(0)`.
+- **Why**: The original `groupby.apply` approach produced a MultiIndex for multi-day data but a flat index for single-day data. On newer pandas versions, `.droplevel(0)` crashed on single-day data with "Cannot remove 1 levels from an index with 1 levels." The new approach using `groupby["_vol_price"].cumsum()` is simpler, avoids the MultiIndex entirely, and works for both single-day and multi-day inputs.
+
+## 2026-04-05: Add comprehensive pytest suite (167 tests)
+- **Decision**: Added a `tests/` directory with 8 test files covering all modules. Tests use synthetic data only (no API keys or raw data needed).
+- **Why**: The codebase now has substantial logic across indicators, targets, pipeline, walk-forward CV, and two modeling stages. Before building more functionality (strategies, backtesting), we need a safety net to catch regressions — especially around bias (lookahead, survivorship) and temporal integrity (walk-forward CV leakage). The test suite found and fixed the VWAP bug above during its first run.
+
 ## 2026-04-05: Cross-sectional screen confirms universal signals
 - **Decision**: Three features — `cum_ret`, `intraday_mom_18`, `vwap_dev` — are the core predictors. Focus future work on these.
 - **Why**: Screened 105 tickers with Stage 1 Elastic Net (30-min horizon, 2024 data). 85% had positive OOS R² (mean 0.019, max 0.062). `cum_ret` and `intraday_mom_18` appeared as top-3 features in 20/20 top tickers; `vwap_dev` in 17/20. The signal is broad and structural, not stock-specific. Financials (AIG, BK, CFG, AXP, C, BAC) showed strongest R²; mega-cap tech (AAPL, AMD, AMZN, AVGO) was hardest to predict — likely because the most liquid stocks are most efficiently priced. Most consistent tickers: ADI (R²=0.037, positive all 5 folds, std=0.018), CMCSA (R²=0.035, positive all 5 folds, std=0.013).

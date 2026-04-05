@@ -18,5 +18,8 @@ venv/
 # Environment
 .env
 
+# Testing
+.pytest_cache/
+
 # OS
 .DS_Store

@@ -207,6 +207,35 @@ Results saved to `data/processed/models/stage2/`.
 
 **Note on overfitting**: Default params are deliberately conservative (max_depth=2, high regularization). Early testing showed deeper trees (depth=4) produced ~0.88 overfit gaps. If you relax params, always check the overfit gap.
 
+## Running Tests
+
+Run the full test suite (167 tests) to verify everything works:
+
+```bash
+python3 -m pytest tests/ -v
+```
+
+Run a specific test file:
+
+```bash
+python3 -m pytest tests/test_indicators.py -v
+python3 -m pytest tests/test_bias.py -v        # bias/leakage checks
+```
+
+Run a single test class or function:
+
+```bash
+python3 -m pytest tests/test_walk_forward.py::TestTemporalIntegrity -v
+python3 -m pytest tests/test_indicators.py::TestRSI::test_range_0_to_100 -v
+```
+
+The test suite uses synthetic data (no API keys or raw data files needed). Tests cover:
+- **Correctness**: indicator math, output shapes, column names, value ranges
+- **No lookahead bias**: truncating future bars doesn't change past feature values
+- **Walk-forward integrity**: train always before test, embargo gap respected, no fold overlap
+- **Target isolation**: targets use future data, features don't, modeling code excludes targets
+- **Edge cases**: flat prices, short series, NaN warmup, missing data
+
 ## Checking What Data You Have
 
 ### See which tickers have data

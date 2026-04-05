@@ -165,9 +165,9 @@ def compute_vwap_deviation(df: pd.DataFrame) -> pd.Series:
     df = df.copy()
     df["_date"] = df["timestamp"].dt.date
     df["_cum_vol"] = df.groupby("_date")["volume"].cumsum()
-    df["_cum_vol_price"] = df.groupby("_date").apply(
-        lambda g: (g["close"] * g["volume"]).cumsum(), include_groups=False
-    ).droplevel(0).sort_index()
+    # Compute cumulative volume-weighted price per day without groupby.apply
+    df["_vol_price"] = df["close"] * df["volume"]
+    df["_cum_vol_price"] = df.groupby("_date")["_vol_price"].cumsum()
     cum_vwap = df["_cum_vol_price"] / df["_cum_vol"]
     return ((df["close"] - cum_vwap) / cum_vwap).rename("vwap_dev")
 
