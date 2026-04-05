@@ -25,6 +25,7 @@ Usage:
 import argparse
 import csv
 import os
+import signal
 import time
 from datetime import datetime, timedelta
 
@@ -39,6 +40,16 @@ LOG_PATH = os.path.join(BASE_DIR, "data", "raw", "metadata", "collection_log.csv
 
 # Alpaca free tier: 200 requests/min
 REQUEST_DELAY = 0.35  # seconds between API calls
+REQUEST_TIMEOUT = 30  # seconds before giving up on a single API call
+MAX_RETRIES = 3       # retries per ticker/date before moving on
+
+
+class TimeoutError(Exception):
+    pass
+
+
+def _timeout_handler(signum, frame):
+    raise TimeoutError("API call timed out")
 
 
 def get_client() -> StockHistoricalDataClient:
@@ -96,8 +107,15 @@ def fetch_bars_for_day(
         end=day_end,
     )
 
-    bars = client.get_stock_bars(request)
-    df = bars.df
+    # Set a timeout so we don't hang forever on a slow response
+    old_handler = signal.signal(signal.SIGALRM, _timeout_handler)
+    signal.alarm(REQUEST_TIMEOUT)
+    try:
+        bars = client.get_stock_bars(request)
+        df = bars.df
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old_handler)
 
     if df.empty:
         return None
@@ -156,19 +174,29 @@ def fetch_tickers(tickers: list[str], start: str, end: str, dry_run: bool = Fals
 
     for ticker, date in to_fetch:
         fetched += 1
-        try:
-            df = fetch_bars_for_day(client, ticker, date)
-            if df is not None and not df.empty:
-                save_bars(ticker, date, df)
-                log_fetch(ticker, date, "ok", len(df))
-                print(f"  [{fetched}/{len(to_fetch)}] {ticker} {date}: {len(df)} bars")
-            else:
-                log_fetch(ticker, date, "no_data", 0)
-                print(f"  [{fetched}/{len(to_fetch)}] {ticker} {date}: no data (holiday/delisted?)")
-        except Exception as e:
-            errors += 1
-            log_fetch(ticker, date, f"error: {e}", 0)
-            print(f"  [{fetched}/{len(to_fetch)}] {ticker} {date}: ERROR - {e}")
+        success = False
+
+        for attempt in range(1, MAX_RETRIES + 1):
+            try:
+                df = fetch_bars_for_day(client, ticker, date)
+                if df is not None and not df.empty:
+                    save_bars(ticker, date, df)
+                    log_fetch(ticker, date, "ok", len(df))
+                    print(f"  [{fetched}/{len(to_fetch)}] {ticker} {date}: {len(df)} bars")
+                else:
+                    log_fetch(ticker, date, "no_data", 0)
+                    print(f"  [{fetched}/{len(to_fetch)}] {ticker} {date}: no data (holiday/delisted?)")
+                success = True
+                break
+            except Exception as e:
+                if attempt < MAX_RETRIES:
+                    wait = attempt * 2  # backoff: 2s, 4s
+                    print(f"  [{fetched}/{len(to_fetch)}] {ticker} {date}: retry {attempt}/{MAX_RETRIES} ({e}), waiting {wait}s...")
+                    time.sleep(wait)
+                else:
+                    errors += 1
+                    log_fetch(ticker, date, f"error: {e}", 0)
+                    print(f"  [{fetched}/{len(to_fetch)}] {ticker} {date}: FAILED after {MAX_RETRIES} attempts - {e}")
 
         time.sleep(REQUEST_DELAY)
 

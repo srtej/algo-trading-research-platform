@@ -29,3 +29,7 @@ Records key decisions and their rationale so they don't get re-debated in future
 ## 2026-04-04: Auto-validation after every fetch
 - **Decision**: Validation runs automatically at the end of both fetch scripts, not as a separate manual step
 - **Why**: User works in short sessions across days and shouldn't need to remember to validate. Baking it into the fetch scripts means it's impossible to skip. Checks membership against known facts, prices against known values, and scans for file corruption.
+
+## 2026-04-04: 30-second timeout + 3 retries on API calls
+- **Decision**: Each Alpaca API call has a 30-second timeout with up to 3 retries (2s, 4s backoff) before skipping
+- **Why**: The initial fetcher had no timeout, causing it to hang indefinitely on slow/stuck API responses during large backfills. Failed requests are logged and skipped so one bad call doesn't block a multi-hour run.
