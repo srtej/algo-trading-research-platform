@@ -56,3 +56,19 @@ Records key decisions and their rationale so they don't get re-debated in future
 ## 2026-04-05: Embargo gap in walk-forward CV
 - **Decision**: Walk-forward CV splitter includes a configurable `embargo_days` gap (default: 1 day) between training and test windows.
 - **Why**: When the target is a forward return (e.g., fwd_ret_6 = next 30 min), the last few bars of training data have targets that overlap temporally with the first test bars. The embargo gap prevents this subtle information leakage.
+
+## 2026-04-05: HistGradientBoosting over XGBoost for Stage 2
+- **Decision**: Use scikit-learn's `HistGradientBoostingRegressor` instead of XGBoost for the Stage 2 nonlinear model.
+- **Why**: XGBoost and LightGBM both require libomp (OpenMP runtime) on macOS, which needs Homebrew to install. HistGradientBoosting is the same histogram-based gradient boosting algorithm, ships with scikit-learn (no extra deps), and SHAP supports it natively. Performance is comparable.
+
+## 2026-04-05: Conservative GBM defaults (max_depth=2, heavy regularization)
+- **Decision**: Stage 2 defaults to max_depth=2, min_samples_leaf=100, l2_regularization=10.0, learning_rate=0.01.
+- **Why**: Initial testing with max_depth=4 and lighter regularization produced catastrophic overfitting: train R² ~0.65-0.70 but test R² ~ -0.22 (overfit gap of 0.88+). The conservative defaults keep the gap under 0.02. On AAPL 2024 data with 24 features, even the conservative GBM doesn't beat the linear model (Elastic Net R²=0.011 vs GBM R²≈0.000), suggesting the signal at this scale is predominantly linear. The GBM's value is in SHAP interaction analysis, not raw prediction improvement.
+
+## 2026-04-05: 30-min and 60-min as primary prediction horizons
+- **Decision**: Carry both fwd_ret_6 (30-min) and fwd_ret_12 (60-min) as primary targets.
+- **Why**: Multi-horizon comparison on AAPL showed: 15-min (R²=0.007, noisy), 30-min (R²=0.011, best linear R²), 60-min (R²=0.009, similar with only 13 features), 120-min (R²≈0, no linear signal). 30-min is strongest; 60-min is interesting for its sparse feature set (less overfitting risk). 120-min may only show signal via nonlinear models or cross-sectional analysis.
+
+## 2026-04-05: Cross-sectional screen confirms universal signals
+- **Decision**: Three features — `cum_ret`, `intraday_mom_18`, `vwap_dev` — are the core predictors. Focus future work on these.
+- **Why**: Screened 105 tickers with Stage 1 Elastic Net (30-min horizon, 2024 data). 85% had positive OOS R² (mean 0.019, max 0.062). `cum_ret` and `intraday_mom_18` appeared as top-3 features in 20/20 top tickers; `vwap_dev` in 17/20. The signal is broad and structural, not stock-specific. Financials (AIG, BK, CFG, AXP, C, BAC) showed strongest R²; mega-cap tech (AAPL, AMD, AMZN, AVGO) was hardest to predict — likely because the most liquid stocks are most efficiently priced. Most consistent tickers: ADI (R²=0.037, positive all 5 folds, std=0.018), CMCSA (R²=0.035, positive all 5 folds, std=0.013).

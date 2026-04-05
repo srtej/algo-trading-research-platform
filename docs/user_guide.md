@@ -162,7 +162,50 @@ print(results.summary())
 print(results.selected_features)  # list of feature names that survived
 ```
 
-Results are saved to `data/processed/models/stage1/`. The output tells you which features survived (non-zero coefficients) and their walk-forward CV R² scores. These survivors become the input to Stage 2 (XGBoost + SHAP).
+Results are saved to `data/processed/models/stage1/`. The output tells you which features survived (non-zero coefficients) and their walk-forward CV R² scores. These survivors become the input to Stage 2.
+
+## Stage 2: Gradient Boosting + SHAP Interpretation
+
+After Stage 1 identifies feature survivors, Stage 2 fits gradient boosted trees to capture nonlinear interactions, then uses SHAP to explain what the model learned.
+
+### Quick test using Stage 1 results
+
+```bash
+python scripts/run_stage2.py --stage1-results data/processed/models/stage1/elasticnet_results.json \
+    --tickers AAPL --start 2024-01-01 --end 2024-12-31 --build --target fwd_ret_6
+```
+
+### With manually specified features
+
+```bash
+python scripts/run_stage2.py --features cum_ret vwap_dev intraday_mom_18 session_pct \
+    --tickers AAPL --start 2024-01-01 --end 2024-12-31 --build --target fwd_ret_6
+```
+
+### From Python / notebooks (full pipeline)
+
+```python
+from features import build_features
+from features.targets import forward_return
+from models import run_stage1, run_stage2
+
+df = build_features(["AAPL"], "2024-01-01", "2024-12-31", target="fwd_ret_6")
+s1 = run_stage1(df, target_col="target_fwd_ret_6")
+s2 = run_stage2(df, features=s1.selected_features, target_col="target_fwd_ret_6")
+
+print(s2.summary())
+print(s2.shap_interactions_top)  # feature interaction pairs
+```
+
+The output includes:
+- **Walk-forward CV R²** (test vs train) — watch the overfit gap
+- **SHAP importance** — which features matter most
+- **SHAP direction** — ↑ (positive predictor) or ↓ (negative predictor)
+- **SHAP interactions** — feature pairs that interact (e.g., "momentum × session_pct")
+
+Results saved to `data/processed/models/stage2/`.
+
+**Note on overfitting**: Default params are deliberately conservative (max_depth=2, high regularization). Early testing showed deeper trees (depth=4) produced ~0.88 overfit gaps. If you relax params, always check the overfit gap.
 
 ## Checking What Data You Have
 

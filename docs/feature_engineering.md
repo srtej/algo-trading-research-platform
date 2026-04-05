@@ -111,43 +111,88 @@ Choose the target based on what you want to predict:
 - **Lasso/regression**: Use `fwd_ret_N` (continuous target)
 - **Logistic regression / classification**: Use `fwd_dir_N` (binary target)
 
+### Choosing a prediction horizon
+
+We tested four horizons on AAPL (full year 2024) using Elastic Net with walk-forward CV:
+
+| Horizon | Target | OOS R² | Features surviving | Takeaway |
+|---------|--------|--------|--------------------|----------|
+| 15 min | `fwd_ret_3` | 0.0071 | 32 | Noisiest. Many features survive, some likely spurious. |
+| **30 min** | **`fwd_ret_6`** | **0.0108** | **24** | **Best linear R². Primary target.** |
+| **60 min** | **`fwd_ret_12`** | **0.0091** | **13** | **Comparable R² with far fewer features. Less overfitting risk.** |
+| 120 min | `fwd_ret_24` | 0.0009 | 4 | No linear signal. Only ~3 non-overlapping windows/day. |
+
+**Why 30-min and 60-min**: 30-min produced the highest out-of-sample R² and a well-sized feature set. 60-min was close with only 13 features — a sparser model is more robust. Shorter horizons (15-min) are dominated by microstructure noise and transaction costs. Longer horizons (120-min) showed no linear signal — there may be nonlinear signal there, but with only 1-3 non-overlapping windows per day, sample sizes are small.
+
+**Important**: When testing multiple horizons, apply multiple testing corrections (Benjamini-Hochberg). Testing 4 horizons means some may appear better by chance. See overfitting safeguards below.
+
+### Features that survive across horizons
+
+The most robust features are those selected at multiple horizons (tested on AAPL 2024):
+
+| Feature | Horizons | Interpretation |
+|---------|----------|----------------|
+| `intraday_mom_18` | All 4 | Early-session (first 90 min) momentum — strongest single predictor |
+| `cum_ret` | 15m, 30m, 60m | Cumulative return from session open — mean-reversion signal |
+| `session_pct` | 15m, 30m, 60m | Time-of-day effect (behavior shifts through the session) |
+| `gap` | 15m, 30m, 60m | Overnight gap — carries information about opening dynamics |
+| `vwap_dev` | 15m, 30m | Distance from VWAP — institutional flow proxy |
+| `or_breakout_down_30m` | 15m, 30m, 60m | Opening range breakdown — breakout strategy signal |
+| `vol_ratio_10` | 15m, 30m, 60m | Volume relative to recent average — confirmation signal |
+
+Features appearing at only one horizon (e.g., `williams_r_7` at 15-min only) are less trustworthy and may be spurious.
+
 ## Two-Stage Modeling Pipeline
 
-### Stage 1: Feature Selection via Lasso (L1-regularized regression)
+### Stage 1: Feature Selection via Elastic Net
 
-**Purpose**: Cut ~194 features down to the ~20-30 that actually carry signal.
+**Code**: `models/stage1_lasso.py` — `run_stage1()`
 
-**How it works**: Lasso regression adds an L1 penalty that forces weak feature coefficients to exactly zero. After fitting, you're left with only the features that survive — a natural "which indicators matter" answer.
+**Purpose**: Cut ~194 features down to the ~13-25 that actually carry signal.
 
-**Why Lasso first**:
-- Fast to run, even with many features
-- Fully interpretable: non-zero coefficients tell you direction and magnitude
-- Handles the "200 features, many are noise" problem directly
-- Use Elastic Net variant if features are heavily correlated (and trading indicators often are — SMA-10 and SMA-12 move together)
+**How it works**: Elastic Net regression adds L1 + L2 penalties. The L1 component forces weak feature coefficients to exactly zero (like Lasso). The L2 component stabilizes selection among correlated features (trading indicators are heavily correlated — SMA-10 and SMA-12 move together). After fitting, you're left with only the features that survive.
+
+**Why Elastic Net over pure Lasso**: Pure Lasso arbitrarily picks one from a group of correlated features and zeros out the rest. Small data changes flip which feature survives. Elastic Net distributes weight across the group, giving more stable selection.
 
 **Practical steps**:
-1. Build the feature matrix: `python scripts/build_features.py --sp500 --start ... --end ... --target fwd_ret_6`
-2. Standardize features (zero mean, unit variance) — required for Lasso coefficients to be comparable
-3. Fit Lasso with cross-validation (`LassoCV` from scikit-learn) using walk-forward splits
-4. Extract features with non-zero coefficients — these are your survivors
+1. Build the feature matrix: `python scripts/build_features.py --tickers AAPL --start ... --end ... --target fwd_ret_6`
+2. Run Stage 1: `python scripts/run_stage1.py --tickers AAPL --start ... --end ... --build`
+3. Features are standardized internally (zero mean, unit variance) so coefficients are comparable
+4. Alpha (regularization strength) is chosen via walk-forward CV using `ElasticNetCV`
+5. Output: list of surviving features with coefficients, plus per-fold R² scores
 
-### Stage 2: Nonlinear Modeling via XGBoost + SHAP
+**Typical results** (AAPL 2024, 30-min target): 194 features → 24 survivors, walk-forward R² ≈ 0.011. This is realistic for single-stock 5-min bar predictions — R² of 1-3% at high frequency is economically significant because you trade often.
 
-**Purpose**: Capture interactions and nonlinear effects that Lasso misses.
+### Stage 2: Gradient Boosting + SHAP Interpretation
 
-**Why after Lasso**: Running XGBoost on 194 features works, but is more prone to overfitting and harder to interpret. Starting with the Lasso survivors (~20-30 features) gives XGBoost a cleaner input and makes SHAP analysis more tractable.
+**Code**: `models/stage2_xgboost.py` — `run_stage2()`
+
+**Purpose**: Capture interactions and nonlinear effects that Elastic Net misses, and use SHAP to interpret what the model learns.
+
+**Why after Stage 1**: Running gradient boosting on 194 features is more prone to overfitting and harder to interpret. Starting with the Stage 1 survivors (~13-25 features) gives the model a cleaner input and makes SHAP analysis tractable.
 
 **How it works**:
-- Gradient boosted trees naturally learn nonlinear relationships and feature interactions (e.g., "RSI matters more when volume is high")
-- SHAP (SHapley Additive exPlanations) values decompose each prediction into per-feature contributions, revealing *how* each feature drives the model
+- Uses scikit-learn's `HistGradientBoostingRegressor` (histogram-based gradient boosting, same algorithm family as XGBoost/LightGBM)
+- SHAP (SHapley Additive exPlanations) values decompose each prediction into per-feature contributions
+- SHAP interaction values reveal pairwise feature interactions
 
 **Practical steps**:
-1. Take the Lasso survivor features
-2. Fit XGBoost with walk-forward cross-validation
-3. Compute SHAP values for interpretation:
-   - **Feature importance**: Which features have the highest average |SHAP| across all predictions?
-   - **Interaction effects**: SHAP interaction values show pairwise feature interactions
-   - **Dependence plots**: How does the model's output change as a single feature varies?
+1. Take the Stage 1 survivor features
+2. Run Stage 2: `python scripts/run_stage2.py --stage1-results data/processed/models/stage1/elasticnet_results.json --tickers AAPL --start ... --end ... --build`
+3. Output: per-fold R² (test and train), SHAP importance ranking, SHAP directions, and top interaction pairs
+
+**Overfitting warning**: Gradient boosting is extremely prone to overfitting on noisy financial data. Initial testing with max_depth=4 produced train R² ~0.65 but test R² ~ -0.22 (overfit gap of 0.88). The default params are deliberately conservative:
+- `max_depth=2` (very shallow trees)
+- `min_samples_leaf=100` (large leaf nodes)
+- `l2_regularization=10.0` (heavy L2 penalty)
+- `learning_rate=0.01` (slow learning)
+
+With these defaults, the overfit gap drops to <0.02. However, the conservative GBM does not beat the linear model on prediction accuracy (R² ≈ 0.000 vs Elastic Net R² ≈ 0.011). This suggests the signal at the single-stock level is predominantly linear.
+
+**The GBM's real value is in SHAP interaction analysis**, not raw prediction improvement. Example interactions found on AAPL:
+- `intraday_mom_18 × session_pct` — early momentum's predictive power changes through the day
+- `intraday_mom_18 × cum_ret` — momentum interacts with mean-reversion
+- `bb_upper_40_2.0 × vol_ratio_15` — Bollinger extremes matter more with volume confirmation
 
 ## Overfitting Safeguards
 

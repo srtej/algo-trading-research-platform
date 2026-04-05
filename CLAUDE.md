@@ -33,6 +33,15 @@ All modeling, feature selection, and backtesting code must enforce:
 
 See `docs/decisions.md` (2026-04-05 entry) for full rationale.
 
+## Feature Definitions
+
+`docs/feature_definitions.md` contains the precise mathematical definition, formula, and default configuration for every feature. **Whenever features are added, removed, or their computation changes in `features/indicators.py`, `features/targets.py`, or `features/config.py`, you MUST update `docs/feature_definitions.md` to match.** This includes:
+
+- New indicator functions → add a new section with formula, description, default windows
+- Changed formulas → update the formula and description
+- Changed default windows/configs → update the defaults table and the summary count table at the bottom
+- New target variables → add to the Target Variables section
+
 ## Data Validation
 
 `scripts/validate_data.py` runs automatically after every fetch (both constituent and price fetches). It checks S&P 500 membership against known historical facts, verifies prices against known values, and scans all parquet files for corruption. If adding new validation checks, add them to this script.
@@ -46,9 +55,11 @@ See `docs/decisions.md` (2026-04-05 entry) for full rationale.
   - `validate_data.py` — data quality checks (runs automatically after fetches)
   - `build_features.py` — CLI entry point for feature generation
   - `run_stage1.py` — CLI entry point for Stage 1 Lasso/Elastic Net feature selection
+  - `run_stage2.py` — CLI entry point for Stage 2 gradient boosting + SHAP
 - `models/` — modeling pipeline (importable from notebooks/scripts)
   - `walk_forward.py` — walk-forward cross-validation splitter (never random splits)
   - `stage1_lasso.py` — Stage 1 Lasso/Elastic Net feature selection with walk-forward CV
+  - `stage2_xgboost.py` — Stage 2 gradient boosting + SHAP interpretation
 - `features/` — feature generation package (importable from notebooks/scripts)
   - `config.py` — default indicator config, validation
   - `loader.py` — load raw parquet files, filter to session hours
@@ -61,6 +72,7 @@ See `docs/decisions.md` (2026-04-05 entry) for full rationale.
 - `docs/` — methodology and user documentation
   - `docs/data_collection_approach.md` — detailed methodology, bias mitigation, data format spec
   - `docs/feature_engineering.md` — feature catalog, two-stage modeling approach, overfitting safeguards
+  - `docs/feature_definitions.md` — precise mathematical formulas for every feature (MUST be kept in sync with code)
   - `docs/user_guide.md` — operational guide for running scripts and updating data
   - `docs/decisions.md` — log of key technical decisions with rationale
 
