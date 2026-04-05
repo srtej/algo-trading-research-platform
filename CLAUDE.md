@@ -1,0 +1,61 @@
+# Project Rules
+
+## What This Project Is
+
+Algorithmic trading research platform focused on intraday (same-day) strategies for S&P 500 stocks. We collect bias-free historical data and use it for backtesting.
+
+## Raw Data Protection
+
+The `data/raw/` directory is the single source of truth for market data. **Only the scripts in `scripts/fetch_*.py` may write to `data/raw/`.** All other code (strategies, analysis, notebooks) must treat `data/raw/` as read-only.
+
+- Never write, modify, or delete files in `data/raw/` from strategy or analysis code.
+- Derived/transformed data goes in `data/processed/`.
+- Temporary intermediates go in `data/cache/`.
+
+## Survivorship Bias
+
+Always use point-in-time S&P 500 membership when working with historical data. Use `scripts/reconstruct_constituents.py:get_sp500_members(date)` to get the correct member list for any historical date. Never use the current constituent list for backtesting past dates.
+
+## Data Format
+
+- Intraday prices: 5-minute bars stored as parquet files at `data/raw/prices/intraday/{TICKER}/{YYYY-MM-DD}.parquet`
+- Columns: timestamp (UTC), open, high, low, close, volume, vwap, trade_count
+- Data includes extended hours (pre-market + after-hours). Regular session is 14:30-21:00 UTC.
+- Raw prices are unadjusted — apply split/dividend adjustments in analysis code, not in raw data.
+
+## Data Validation
+
+`scripts/validate_data.py` runs automatically after every fetch (both constituent and price fetches). It checks S&P 500 membership against known historical facts, verifies prices against known values, and scans all parquet files for corruption. If adding new validation checks, add them to this script.
+
+## Project Structure
+
+- `scripts/` — data collection and validation scripts
+  - `fetch_sp500_constituents.py` — scrape current + historical S&P 500 membership
+  - `fetch_intraday_prices.py` — download 5-min bars via Alpaca
+  - `reconstruct_constituents.py` — point-in-time membership lookup
+  - `validate_data.py` — data quality checks (runs automatically after fetches)
+- `data/raw/` — immutable source data (prices, constituents)
+- `data/processed/` — derived datasets (adjusted prices, features, etc.)
+- `data/cache/` — throwaway intermediates
+- `docs/` — methodology and user documentation
+  - `docs/data_collection_approach.md` — detailed methodology, bias mitigation, data format spec
+  - `docs/user_guide.md` — operational guide for running scripts and updating data
+  - `docs/decisions.md` — log of key technical decisions with rationale
+
+## API Keys
+
+Alpaca API keys are stored in `.env` in the project root (gitignored). Scripts read from `ALPACA_API_KEY` and `ALPACA_SECRET_KEY` environment variables. Never hardcode API keys.
+
+## Session Wrap-Up Protocol
+
+When the user says "let's wrap up", "wrap up", or "end session" — run through this checklist before closing:
+
+1. **CLAUDE.md** — Does it still reflect the current project structure, data formats, rules, and key file paths? If any of these changed during the session, update it.
+2. **docs/user_guide.md** — Were any new scripts, workflows, or operational steps added? If so, add them to the user guide.
+3. **docs/data_collection_approach.md** — Did data format, sources, or methodology change? If so, update.
+4. **docs/decisions.md** — Were any non-obvious technical decisions made this session? Log them with rationale so they don't get re-debated.
+5. **.gitignore** — Are any new data directories or sensitive files properly ignored?
+6. **Commit** — Offer to commit the session's work with a clear message summarizing what changed.
+7. **Brief summary** — Tell the user what was accomplished this session and what the natural next steps are.
+
+Only update docs that actually drifted. Don't touch docs that are still accurate.

@@ -1,0 +1,22 @@
+# Data files (too large for git)
+data/raw/prices/
+data/raw/metadata/
+data/processed/
+data/cache/
+
+# Keep constituent CSVs in git (small, useful reference)
+# data/raw/sp500_constituents/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+*.egg-info/
+
+# Environment
+.env
+
+# OS
+.DS_Store

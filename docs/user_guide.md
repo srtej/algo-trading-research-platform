@@ -1,0 +1,138 @@
+# User Guide
+
+## First-Time Setup
+
+1. Install Python dependencies:
+   ```bash
+   pip install -r requirements.txt
+   ```
+
+2. Create an `.env` file in the project root with your Alpaca API keys (get them free at https://alpaca.markets):
+   ```bash
+   echo 'export ALPACA_API_KEY="your-key"' > .env
+   echo 'export ALPACA_SECRET_KEY="your-secret"' >> .env
+   ```
+
+3. Load the keys into your terminal session:
+   ```bash
+   source .env
+   ```
+   You need to run `source .env` each time you open a new terminal.
+
+4. Fetch S&P 500 constituent data:
+   ```bash
+   python scripts/fetch_sp500_constituents.py
+   ```
+
+5. Fetch your initial batch of price data. Start small to test, then go bigger:
+   ```bash
+   # Test with 3 tickers, 1 week
+   python scripts/fetch_intraday_prices.py --tickers AAPL MSFT GOOGL --start 2024-01-02 --end 2024-01-05
+
+   # When ready, fetch all S&P 500 for a month
+   python scripts/fetch_intraday_prices.py --sp500 --start 2024-01-02 --end 2024-01-31
+   ```
+
+6. Validate the data:
+   ```bash
+   python scripts/validate_data.py
+   ```
+
+## Keeping Data Up to Date
+
+### Update prices (run weekly or as needed)
+
+```bash
+source .env
+
+# Fetch recent data — set --start to a date you know you already have
+# (it skips anything already downloaded, so overlap is fine)
+python scripts/fetch_intraday_prices.py --sp500 --start 2026-03-01 --end 2026-04-04
+```
+
+Adjust the `--end` date to yesterday. The fetcher won't have data for today until the market closes.
+
+### Validate after every update
+
+```bash
+python scripts/validate_data.py
+```
+
+This checks S&P 500 membership against known historical facts, verifies stock prices against known values, and scans all parquet files for corruption. Should take a few seconds.
+
+### Update S&P 500 membership (run monthly or after rebalances)
+
+```bash
+python scripts/fetch_sp500_constituents.py
+```
+
+This refreshes the current member list and historical changes from Wikipedia. Run this before a large price fetch to make sure the `--sp500` flag uses the latest membership.
+
+### Preview before fetching
+
+Use `--dry-run` to see what will be downloaded without actually downloading:
+
+```bash
+python scripts/fetch_intraday_prices.py --sp500 --start 2024-01-02 --end 2024-06-30 --dry-run
+```
+
+## Checking What Data You Have
+
+### See which tickers have data
+```bash
+ls data/raw/prices/intraday/
+```
+
+### See which dates exist for a ticker
+```bash
+ls data/raw/prices/intraday/AAPL/
+```
+
+### Check the collection log for errors
+```bash
+# Show any fetch errors
+grep "error" data/raw/metadata/collection_log.csv
+```
+
+## Looking Up Historical S&P 500 Members
+
+To find which companies were in the S&P 500 on a specific date:
+
+```bash
+python scripts/reconstruct_constituents.py 2023-06-15
+```
+
+This is important for backtesting — always use the membership as of the date you're testing, not today's membership (to avoid survivorship bias).
+
+## Where to Put Your Work
+
+| Directory | Purpose | Who writes here |
+|-----------|---------|-----------------|
+| `data/raw/` | Downloaded market data | Fetch scripts only — do not modify |
+| `data/processed/` | Your transformed data (adjusted prices, features, signals) | Your analysis/strategy code |
+| `data/cache/` | Temporary files (safe to delete anytime) | Anything |
+| `scripts/` | Data collection scripts | — |
+| `docs/` | Documentation | — |
+
+**Important**: Never modify files in `data/raw/` from your analysis or strategy code. If you need a transformed version of the data, write it to `data/processed/`.
+
+## Re-downloading Data
+
+If you suspect corrupted data or want to re-fetch a specific ticker/date:
+
+```bash
+# Delete the specific file
+rm data/raw/prices/intraday/AAPL/2024-01-02.parquet
+
+# Re-fetch (the fetcher will see it's missing and download it)
+python scripts/fetch_intraday_prices.py --tickers AAPL --start 2024-01-02 --end 2024-01-02
+```
+
+To re-download everything for a ticker, delete its folder and re-run the fetcher.
+
+## Tips
+
+- **Large fetches take time**: ~500 tickers x 250 trading days = 125,000 API calls at ~3/second = ~12 hours. Plan accordingly and let it run overnight if needed.
+- **Safe to interrupt**: Press Ctrl+C anytime. The fetcher saves each file as it goes. Re-running picks up where you left off.
+- **Overlap is free**: Setting `--start` earlier than needed costs nothing — existing files are skipped instantly.
+- **Extended hours included**: The raw data includes pre-market and after-hours bars. Filter in your analysis code if you only want regular session (9:30 AM - 4:00 PM ET = 14:30-21:00 UTC).
