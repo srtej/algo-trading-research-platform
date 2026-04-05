@@ -76,6 +76,46 @@ Use `--dry-run` to see what will be downloaded without actually downloading:
 python scripts/fetch_intraday_prices.py --sp500 --start 2024-01-02 --end 2024-06-30 --dry-run
 ```
 
+## Generating Features
+
+Once you have raw price data, generate the feature matrix:
+
+### Quick test (single ticker, small date range)
+
+```bash
+python scripts/build_features.py --tickers AAPL --start 2024-01-02 --end 2024-01-10 --no-save
+```
+
+### Full feature build for all S&P 500 members
+
+```bash
+python scripts/build_features.py --sp500 --start 2024-01-02 --end 2024-06-30
+```
+
+### With a target variable (for modeling)
+
+```bash
+# Forward return over next 6 bars (30 min)
+python scripts/build_features.py --sp500 --start 2024-01-02 --end 2024-06-30 --target fwd_ret_6
+
+# Binary direction over next 6 bars
+python scripts/build_features.py --sp500 --start 2024-01-02 --end 2024-06-30 --target fwd_dir_6
+```
+
+### From Python / notebooks
+
+```python
+from features import build_features, load_feature_matrix
+
+# Generate and save features
+df = build_features(["AAPL", "MSFT"], "2024-01-02", "2024-06-30", target="fwd_ret_6")
+
+# Load previously saved features
+df = load_feature_matrix(["AAPL", "MSFT"], "2024-01-02", "2024-06-30")
+```
+
+Features are saved to `data/processed/features/{TICKER}/{YYYY-MM-DD}.parquet`. The default config generates ~194 features. See `docs/feature_engineering.md` for the full feature catalog and modeling approach.
+
 ## Checking What Data You Have
 
 ### See which tickers have data

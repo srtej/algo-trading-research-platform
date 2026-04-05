@@ -23,22 +23,40 @@ Always use point-in-time S&P 500 membership when working with historical data. U
 - Data includes extended hours (pre-market + after-hours). Regular session is 14:30-21:00 UTC.
 - Raw prices are unadjusted — apply split/dividend adjustments in analysis code, not in raw data.
 
+## Overfitting Safeguards
+
+All modeling, feature selection, and backtesting code must enforce:
+
+1. **Walk-forward validation** — train on past, test on future. No random splits on time-series data.
+2. **Multiple testing correction** — apply statistical corrections (Bonferroni, Benjamini-Hochberg, etc.) when evaluating many features or strategies simultaneously.
+3. **Out-of-sample holdout** — reserve a contiguous block of recent data for final evaluation only. Never tune on it.
+
+See `docs/decisions.md` (2026-04-05 entry) for full rationale.
+
 ## Data Validation
 
 `scripts/validate_data.py` runs automatically after every fetch (both constituent and price fetches). It checks S&P 500 membership against known historical facts, verifies prices against known values, and scans all parquet files for corruption. If adding new validation checks, add them to this script.
 
 ## Project Structure
 
-- `scripts/` — data collection and validation scripts
+- `scripts/` — data collection, validation, and CLI entry points
   - `fetch_sp500_constituents.py` — scrape current + historical S&P 500 membership
   - `fetch_intraday_prices.py` — download 5-min bars via Alpaca
   - `reconstruct_constituents.py` — point-in-time membership lookup
   - `validate_data.py` — data quality checks (runs automatically after fetches)
+  - `build_features.py` — CLI entry point for feature generation
+- `features/` — feature generation package (importable from notebooks/scripts)
+  - `config.py` — default indicator config, validation
+  - `loader.py` — load raw parquet files, filter to session hours
+  - `indicators.py` — pure-function indicator computations (SMA, EMA, RSI, MACD, Bollinger, ATR, VWAP deviation, volume ratios, returns, opening range, intraday momentum)
+  - `targets.py` — forward-looking target variables (isolated to prevent lookahead bias)
+  - `pipeline.py` — orchestrator: load → compute → assemble → save
 - `data/raw/` — immutable source data (prices, constituents)
-- `data/processed/` — derived datasets (adjusted prices, features, etc.)
+- `data/processed/` — derived datasets (features go in `data/processed/features/`)
 - `data/cache/` — throwaway intermediates
 - `docs/` — methodology and user documentation
   - `docs/data_collection_approach.md` — detailed methodology, bias mitigation, data format spec
+  - `docs/feature_engineering.md` — feature catalog, two-stage modeling approach, overfitting safeguards
   - `docs/user_guide.md` — operational guide for running scripts and updating data
   - `docs/decisions.md` — log of key technical decisions with rationale
 
