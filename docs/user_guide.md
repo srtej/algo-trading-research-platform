@@ -116,6 +116,54 @@ df = load_feature_matrix(["AAPL", "MSFT"], "2024-01-02", "2024-06-30")
 
 Features are saved to `data/processed/features/{TICKER}/{YYYY-MM-DD}.parquet`. The default config generates ~194 features. See `docs/feature_engineering.md` for the full feature catalog and modeling approach.
 
+## Stage 1: Feature Selection (Lasso / Elastic Net)
+
+After generating features, run Stage 1 to identify which of the ~194 indicators actually carry signal. This uses walk-forward cross-validation (never random splits).
+
+### Quick test (single ticker, builds features on-the-fly)
+
+```bash
+python scripts/run_stage1.py --tickers AAPL --start 2024-01-01 --end 2024-12-31 --build
+```
+
+### With pre-computed features
+
+```bash
+# Step 1: build features first
+python scripts/build_features.py --tickers AAPL MSFT GOOGL --start 2024-01-01 --end 2025-12-31 --target fwd_ret_6
+
+# Step 2: run Stage 1 on pre-computed features
+python scripts/run_stage1.py --tickers AAPL MSFT GOOGL --start 2024-01-01 --end 2025-12-31
+```
+
+### Options
+
+```bash
+# Pure Lasso instead of Elastic Net
+python scripts/run_stage1.py --tickers AAPL --start 2024-01-01 --end 2024-12-31 --build --model lasso
+
+# Custom target (12-bar = 1hr forward return)
+python scripts/run_stage1.py --tickers AAPL --start 2024-01-01 --end 2024-12-31 --build --target fwd_ret_12
+
+# More CV folds, shorter test windows
+python scripts/run_stage1.py --tickers AAPL --start 2024-01-01 --end 2024-12-31 --build --n-splits 8 --test-days 15
+```
+
+### From Python / notebooks
+
+```python
+from features import build_features
+from models import run_stage1
+
+df = build_features(["AAPL"], "2024-01-01", "2024-12-31", target="fwd_ret_6")
+results = run_stage1(df, target_col="target_fwd_ret_6")
+
+print(results.summary())
+print(results.selected_features)  # list of feature names that survived
+```
+
+Results are saved to `data/processed/models/stage1/`. The output tells you which features survived (non-zero coefficients) and their walk-forward CV R² scores. These survivors become the input to Stage 2 (XGBoost + SHAP).
+
 ## Checking What Data You Have
 
 ### See which tickers have data

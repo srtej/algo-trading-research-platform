@@ -48,3 +48,11 @@ Records key decisions and their rationale so they don't get re-debated in future
   2. **Multiple testing correction** — when evaluating many features/strategies, apply corrections (e.g., Bonferroni, Benjamini-Hochberg) to account for the fact that some will appear significant by pure chance. With 200 features at p=0.05, expect ~10 false positives.
   3. **Out-of-sample holdout** — reserve a contiguous block of recent data that is never touched during development or tuning. Only use it for final evaluation. Once used, it's "burned" — do not iterate on results from this set.
 - **Why**: Prior attempts at momentum strategies failed partly due to overfitting. With hundreds of candidate features, spurious patterns are guaranteed without these safeguards.
+
+## 2026-04-05: Elastic Net default over pure Lasso for Stage 1
+- **Decision**: Default to Elastic Net (L1+L2, l1_ratio=0.5) instead of pure Lasso for feature selection.
+- **Why**: Trading indicators are heavily correlated (e.g., SMA-10 and SMA-12 move together). Pure Lasso arbitrarily picks one from a group of correlated features and zeros out the rest, which is unstable — small data changes flip which feature survives. Elastic Net's L2 component distributes weight across correlated features, giving more stable selection. Pure Lasso is still available via `--model lasso`.
+
+## 2026-04-05: Embargo gap in walk-forward CV
+- **Decision**: Walk-forward CV splitter includes a configurable `embargo_days` gap (default: 1 day) between training and test windows.
+- **Why**: When the target is a forward return (e.g., fwd_ret_6 = next 30 min), the last few bars of training data have targets that overlap temporally with the first test bars. The embargo gap prevents this subtle information leakage.

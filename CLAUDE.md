@@ -45,6 +45,10 @@ See `docs/decisions.md` (2026-04-05 entry) for full rationale.
   - `reconstruct_constituents.py` — point-in-time membership lookup
   - `validate_data.py` — data quality checks (runs automatically after fetches)
   - `build_features.py` — CLI entry point for feature generation
+  - `run_stage1.py` — CLI entry point for Stage 1 Lasso/Elastic Net feature selection
+- `models/` — modeling pipeline (importable from notebooks/scripts)
+  - `walk_forward.py` — walk-forward cross-validation splitter (never random splits)
+  - `stage1_lasso.py` — Stage 1 Lasso/Elastic Net feature selection with walk-forward CV
 - `features/` — feature generation package (importable from notebooks/scripts)
   - `config.py` — default indicator config, validation
   - `loader.py` — load raw parquet files, filter to session hours
@@ -52,7 +56,7 @@ See `docs/decisions.md` (2026-04-05 entry) for full rationale.
   - `targets.py` — forward-looking target variables (isolated to prevent lookahead bias)
   - `pipeline.py` — orchestrator: load → compute → assemble → save
 - `data/raw/` — immutable source data (prices, constituents)
-- `data/processed/` — derived datasets (features go in `data/processed/features/`)
+- `data/processed/` — derived datasets (features in `data/processed/features/`, model results in `data/processed/models/`)
 - `data/cache/` — throwaway intermediates
 - `docs/` — methodology and user documentation
   - `docs/data_collection_approach.md` — detailed methodology, bias mitigation, data format spec
