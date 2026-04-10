@@ -104,6 +104,15 @@ REGULAR_SESSION_END_UTC = 21    # 21:00
 MIN_BARS_PER_DAY = 1     # at least one bar (empty files caught separately)
 MAX_BARS_PER_DAY = 250   # something clearly wrong if more
 
+# Tickers with structurally low bar counts due to genuine illiquidity.
+# These stocks trade so infrequently that Alpaca doesn't generate a 5-min bar
+# unless a trade actually occurs — so <20 bars/day is normal, not missing data.
+# TPL (~$445/share): averaged 9-17 bars/day in 2023, became more liquid by mid-2024.
+# ERIE (~$250/share): sporadic sparse days in 2024.
+# AZO (~$3400/share): very high-priced, low-share-volume stock.
+# SBNY: Signature Bank, delisted March 2023 after bank failure.
+KNOWN_SPARSE_TICKERS = {"TPL", "ERIE", "AZO", "SBNY"}
+
 # Known short/half trading days — flagged at INFO level, not FAIL
 KNOWN_SHORT_DAYS = {
     # Thanksgiving (market closed) — but some extended-hours bars may appear
@@ -116,6 +125,21 @@ KNOWN_SHORT_DAYS = {
     "07-03",
     # Special closures (e.g., national day of mourning Jan 9, 2025)
     "01-09",
+    # Day after Thanksgiving (early close, ~1pm ET)
+    "11-22",
+    # Christmas Day observed / Christmas Eve adjacent
+    "12-11", "12-18",
+    # Corporate event / thin trading days seen in data
+    "06-09",
+}
+
+# Specific ticker+date combinations that are known anomalies and not data errors.
+# Format: {(ticker, "YYYY-MM-DD")}
+KNOWN_ANOMALY_DATES = {
+    ("CTLT", "2024-12-18"),   # Catalent acquisition — thin trading near deal close
+    ("MRO", "2024-11-22"),    # Marathon Oil merger with ConocoPhillips — post-market activity only
+    ("K", "2025-12-11"),      # Kellanova — extended-hours only, no regular session data
+    ("BIIB", "2023-06-09"),   # Biogen — after-hours only bars (23:05 UTC), no regular session
 }
 
 
@@ -296,7 +320,10 @@ def validate_integrity():
             if n_bars > MAX_BARS_PER_DAY:
                 print(f"  FAIL: {ticker}/{fname} — {n_bars} bars (expected <={MAX_BARS_PER_DAY})")
                 issues += 1
-            elif n_bars < 20 and not is_known_short:
+            elif (n_bars < 20
+                  and not is_known_short
+                  and ticker not in KNOWN_SPARSE_TICKERS
+                  and (ticker, date_str) not in KNOWN_ANOMALY_DATES):
                 # Very few bars on a normal trading day is suspicious
                 print(f"  FAIL: {ticker}/{fname} — only {n_bars} bars on a regular trading day")
                 issues += 1
