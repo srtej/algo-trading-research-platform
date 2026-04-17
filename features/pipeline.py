@@ -10,9 +10,13 @@ import warnings
 import pandas as pd
 
 from features.config import merge_config, validate_config
-from features.loader import load_ticker_range, FEATURES_DIR
+from features.loader import load_ticker_range, FEATURES_DIR, TARGETS_DIR
 from features import indicators as ind
 from features import targets as tgt
+
+# All target specs computed and saved on every build — never rebuild just to
+# change the prediction horizon.
+ALL_TARGETS = ["fwd_ret_3", "fwd_ret_6", "fwd_ret_12", "fwd_ret_24", "fwd_dir_6", "fwd_dir_12"]
 
 
 def _compute_indicators(df: pd.DataFrame, config: dict) -> pd.DataFrame:
@@ -186,13 +190,33 @@ def _compute_target(df: pd.DataFrame, target: str) -> pd.Series:
 
 
 def _save_features(df: pd.DataFrame, ticker: str) -> int:
-    """Save feature DataFrame as per-date parquet files. Returns file count."""
+    """Save feature-only DataFrame (no target_* columns) per date. Returns file count."""
     df = df.copy()
+    target_cols = [c for c in df.columns if c.startswith("target_")]
+    df = df.drop(columns=target_cols)
     df["_date"] = df["timestamp"].dt.date
     count = 0
     for date, group in df.groupby("_date"):
         date_str = str(date)
         ticker_dir = os.path.join(FEATURES_DIR, ticker)
+        os.makedirs(ticker_dir, exist_ok=True)
+        path = os.path.join(ticker_dir, f"{date_str}.parquet")
+        group.drop(columns=["_date"]).to_parquet(path, index=False)
+        count += 1
+    return count
+
+
+def _save_targets(df: pd.DataFrame, ticker: str) -> int:
+    """Save target columns separately to data/processed/targets/. Returns file count."""
+    target_cols = [c for c in df.columns if c.startswith("target_")]
+    if not target_cols:
+        return 0
+    df = df[["timestamp", "ticker"] + target_cols].copy()
+    df["_date"] = df["timestamp"].dt.date
+    count = 0
+    for date, group in df.groupby("_date"):
+        date_str = str(date)
+        ticker_dir = os.path.join(TARGETS_DIR, ticker)
         os.makedirs(ticker_dir, exist_ok=True)
         path = os.path.join(ticker_dir, f"{date_str}.parquet")
         group.drop(columns=["_date"]).to_parquet(path, index=False)
@@ -243,8 +267,13 @@ def build_features(
         featured = _compute_indicators(raw, cfg)
         featured["ticker"] = ticker
 
-        if target:
-            featured[f"target_{target}"] = _compute_target(featured, target)
+        # Always compute all standard targets — stored separately so changing
+        # prediction horizon never requires rebuilding feature parquets.
+        for t in ALL_TARGETS:
+            try:
+                featured[f"target_{t}"] = _compute_target(featured, t)
+            except ValueError:
+                pass
 
         # Drop NaN rows from indicator warmup (don't fill — that's making up data)
         feature_cols = [c for c in featured.columns if c not in
@@ -259,6 +288,7 @@ def build_features(
 
         if save:
             n_files = _save_features(featured, ticker)
+            _save_targets(featured, ticker)
             print(f"    Saved {n_files} daily feature files")
 
         all_frames.append(featured)

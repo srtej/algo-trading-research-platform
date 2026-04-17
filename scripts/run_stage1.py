@@ -73,6 +73,12 @@ def main():
         help="Number of regularization strengths to try (default: 50)",
     )
     parser.add_argument(
+        "--sparsity-penalty", type=float, default=0.02,
+        help="Penalty per unit of feature bloat in alpha selection "
+             "(default: 0.02). Higher = fewer features selected. "
+             "Score = CV_R² − penalty × (n_selected / n_total).",
+    )
+    parser.add_argument(
         "--build", action="store_true",
         help="Build features from raw data instead of loading pre-computed",
     )
@@ -89,11 +95,11 @@ def main():
         print(f"Building features for {len(args.tickers)} tickers...")
         df = build_features(
             args.tickers, args.start, args.end,
-            target=args.target, save=True,
+            save=True,
         )
     else:
         print(f"Loading pre-computed features for {len(args.tickers)} tickers...")
-        df = load_feature_matrix(args.tickers, args.start, args.end)
+        df = load_feature_matrix(args.tickers, args.start, args.end, target=args.target)
         if df.empty:
             print(
                 "ERROR: No pre-computed features found. "
@@ -124,6 +130,7 @@ def main():
         min_train_days=args.min_train_days,
         embargo_days=args.embargo_days,
         n_alphas=args.n_alphas,
+        sparsity_penalty=args.sparsity_penalty,
         save=not args.no_save,
     )
 

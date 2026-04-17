@@ -10,6 +10,7 @@ import pandas as pd
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRICES_DIR = os.path.join(BASE_DIR, "data", "raw", "prices", "intraday")
 FEATURES_DIR = os.path.join(BASE_DIR, "data", "processed", "features")
+TARGETS_DIR = os.path.join(BASE_DIR, "data", "processed", "targets")
 
 
 def load_ticker_day(ticker: str, date: str) -> pd.DataFrame | None:
@@ -58,23 +59,63 @@ def load_ticker_range(
 
 
 def load_feature_matrix(
-    tickers: list[str], start: str, end: str
+    tickers: list[str],
+    start: str,
+    end: str,
+    target: str | None = None,
 ) -> pd.DataFrame:
-    """Load pre-computed features from data/processed/features/."""
+    """Load pre-computed features from data/processed/features/.
+
+    Args:
+        tickers: Ticker symbols to load.
+        start: Start date (YYYY-MM-DD).
+        end: End date (YYYY-MM-DD).
+        target: Optional target spec (e.g. 'fwd_ret_6'). Loaded from
+                data/processed/targets/ and merged in. If None, no target
+                column is added.
+
+    Returns:
+        DataFrame with feature columns and (if requested) one target column.
+    """
     dates = pd.bdate_range(start=start, end=end)
-    frames = []
+    feat_frames = []
+    tgt_frames = []
+
     for ticker in tickers:
         for d in dates:
             date_str = d.strftime("%Y-%m-%d")
-            path = os.path.join(FEATURES_DIR, ticker, f"{date_str}.parquet")
-            if os.path.exists(path):
-                df = pd.read_parquet(path)
-                frames.append(df)
 
-    if not frames:
+            feat_path = os.path.join(FEATURES_DIR, ticker, f"{date_str}.parquet")
+            if os.path.exists(feat_path):
+                feat_frames.append(pd.read_parquet(feat_path))
+
+            if target is not None:
+                tgt_path = os.path.join(TARGETS_DIR, ticker, f"{date_str}.parquet")
+                if os.path.exists(tgt_path):
+                    tgt_frames.append(pd.read_parquet(tgt_path))
+
+    if not feat_frames:
         warnings.warn(f"No feature data found for {len(tickers)} tickers between {start} and {end}")
         return pd.DataFrame()
 
-    return pd.concat(frames, ignore_index=True).sort_values(
+    df = pd.concat(feat_frames, ignore_index=True).sort_values(
         ["timestamp", "ticker"]
     ).reset_index(drop=True)
+
+    if target is not None:
+        target_col = f"target_{target}"
+        if tgt_frames:
+            tgt_df = pd.concat(tgt_frames, ignore_index=True)
+            tgt_df["timestamp"] = pd.to_datetime(tgt_df["timestamp"], utc=True)
+            df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
+            tgt_col_df = tgt_df[["timestamp", "ticker", target_col]].drop_duplicates(
+                subset=["timestamp", "ticker"]
+            )
+            df = df.merge(tgt_col_df, on=["timestamp", "ticker"], how="left")
+        else:
+            warnings.warn(
+                f"No pre-computed targets found for '{target}'. "
+                "Rebuild features with build_features() to generate targets."
+            )
+
+    return df

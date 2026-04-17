@@ -2,6 +2,23 @@
 
 Records key decisions and their rationale so they don't get re-debated in future sessions.
 
+## 2026-04-17: Autonomous research loop (multi-agent experiment system)
+- **Decision**: Built `research/` package with an autonomous experiment loop, replacing ad-hoc manual runs.
+- **Why**: Manual iteration (change config → run stage1 → run stage2 → read output → repeat) doesn't scale. The loop codifies 18 experiments, runs them sequentially, applies consistent scoring, and persists results to `docs/experiments/`. Four agent roles: Quant (proposes mutations), Evaluator (scores), Skeptic (flags bias/overfit), Archivist (writes logs). Currently the Quant uses a static queue; the upgrade path is a Claude API call that reads the leaderboard and proposes adaptively.
+- **Key finding from first 18 experiments**: Morning momentum (`intraday_mom_18`, `intraday_mom_12`) is the dominant signal across all configurations. Learning rate 0.05 with depth=2 (EXP-010) produced R²=0.019 — 6× baseline — and should be the default going forward. Signal weakened in H2 2024 across all experiments; holdout validation on 2025 data is the next critical step.
+
+## 2026-04-17: Feature/target separation in processed data
+- **Decision**: Features and targets are now saved to separate directories. Features go to `data/processed/features/` with no target columns. All standard targets (`fwd_ret_3/6/12/24`, `fwd_dir_6/12`) are computed once and saved to `data/processed/targets/` at build time.
+- **Why**: Previously, `build_features(target="fwd_ret_6")` saved features + one target to the same parquet. Changing the prediction horizon overwrote the file, forcing a full rebuild (10 tickers × 2 years ≈ 2 minutes) just to swap a target column. With separation, targets are merged on load via `load_feature_matrix(target="fwd_ret_12")` — free operation. All 6 standard targets are precomputed in one build pass.
+
+## 2026-04-17: Sparsity-penalized alpha selection in Stage 1
+- **Decision**: Stage 1 alpha selection now uses a penalised CV score: `adjusted_score = mean_cv_R² − sparsity_penalty × (n_selected / n_total)`. Default `sparsity_penalty=0.02`. Exposed as `--sparsity-penalty` in `run_stage1.py` and `research/loop.py`.
+- **Why**: Plain CV-R² optimisation always chose a small alpha, consistently selecting 80-85 of 194 features. Stage 2 then found only 3-4 features with meaningful SHAP importance — the other 80 were noise being passed through. Tweaking L1 ratio alone couldn't solve this because the CV adapts alpha to compensate. The sparsity penalty directly taxes feature bloat: with penalty=0.02, keeping 84 features instead of 34 costs 0.009 R² units. After applying the penalty, EXP-001 baseline dropped from 84 → 34 features selected, and Stage 2 R² improved slightly (0.0027 → 0.0030).
+
+## 2026-04-17: 30-min target and lr=0.05 as new defaults for experiments
+- **Decision**: Update recommended Stage 2 defaults from `learning_rate=0.01` to `learning_rate=0.05`. Keep `max_depth=2`.
+- **Why**: EXP-010 demonstrated that lr=0.05 with depth=2 produces R²=0.019 vs. baseline R²=0.003 — a 6× improvement. The zero overfitting gap (train R² = test R²) confirms the model is well-regularised at this setting. EXP-009 (depth=3, lr=0.01) gave R²=0.005 — depth=3 helps but lr=0.05 is the bigger lever. The combination of lr=0.05 + depth=3 has not yet been tested and is the highest-priority next experiment.
+
 ## 2026-04-04: 5-minute bar granularity
 - **Decision**: Use 5-minute bars, not 1-minute or 15-minute
 - **Why**: 78 bars per regular session — granular enough for momentum, mean reversion, and breakout strategies. 1-min would be ~5x more data with limited free history. 15-min (26 bars/day) is too coarse for opening range breakouts and VWAP strategies.

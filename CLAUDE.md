@@ -54,7 +54,7 @@ See `docs/decisions.md` (2026-04-05 entry) for full rationale.
   - `reconstruct_constituents.py` — point-in-time membership lookup
   - `validate_data.py` — data quality checks (runs automatically after fetches)
   - `build_features.py` — CLI entry point for feature generation
-  - `run_stage1.py` — CLI entry point for Stage 1 Lasso/Elastic Net feature selection
+  - `run_stage1.py` — CLI entry point for Stage 1 Lasso/Elastic Net feature selection (accepts `--sparsity-penalty`)
   - `run_stage2.py` — CLI entry point for Stage 2 gradient boosting + SHAP
 - `models/` — modeling pipeline (importable from notebooks/scripts)
   - `walk_forward.py` — walk-forward cross-validation splitter (never random splits)
@@ -66,9 +66,18 @@ See `docs/decisions.md` (2026-04-05 entry) for full rationale.
   - `indicators.py` — pure-function indicator computations (SMA, EMA, RSI, MACD, Bollinger, ATR, VWAP deviation, volume ratios, returns, opening range, intraday momentum)
   - `targets.py` — forward-looking target variables (isolated to prevent lookahead bias)
   - `pipeline.py` — orchestrator: load → compute → assemble → save
+- `research/` — autonomous experiment loop (multi-agent research system)
+  - `loop.py` — main orchestrator; run with `python research/loop.py --tickers ... --start ... --end ...`
+  - `mutations.py` — predefined experiment queue (18 experiments across horizons, model params, ablations)
+  - `evaluator.py` — composite scoring: R²(test) − overfit penalty − instability penalty
+  - `skeptic.py` — QA checks: flags leakage, overfitting, instability, empty/bloated feature sets
 - `data/raw/` — immutable source data (prices, constituents)
-- `data/processed/` — derived datasets (features in `data/processed/features/`, model results in `data/processed/models/`)
+- `data/processed/` — derived datasets:
+  - `data/processed/features/` — indicator parquets (no target columns)
+  - `data/processed/targets/` — all target columns separately (fwd_ret_3/6/12/24, fwd_dir_6/12)
+  - `data/processed/models/` — Stage 1 and Stage 2 result JSONs
 - `data/cache/` — throwaway intermediates
+- `docs/experiments/` — per-experiment markdown logs + `index.json` (persistent state)
 - `tests/` — pytest unit tests (run with `python3 -m pytest tests/ -v`)
   - `conftest.py` — shared fixtures (synthetic OHLCV data, modeling matrices)
   - `test_config.py` — config merge/validation

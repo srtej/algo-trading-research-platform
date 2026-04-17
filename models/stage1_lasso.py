@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 from sklearn.exceptions import ConvergenceWarning
-from sklearn.linear_model import ElasticNet, Lasso, LassoCV, ElasticNetCV
+from sklearn.linear_model import ElasticNet, Lasso, lasso_path, enet_path
 from sklearn.preprocessing import StandardScaler
 
 from models.walk_forward import WalkForwardCV
@@ -169,39 +169,79 @@ def _find_best_alpha(
     cv: WalkForwardCV,
     l1_ratio: float = 0.5,
     n_alphas: int = 50,
+    sparsity_penalty: float = 0.02,
 ) -> tuple[float, float | None]:
-    """Use walk-forward CV to find the best regularization strength.
+    """Find alpha using sparsity-penalized walk-forward CV score.
 
-    scikit-learn's LassoCV/ElasticNetCV use random CV by default, so we
-    provide our walk-forward splits explicitly.
+    Uses the regularisation path (warm starts) so all alphas are evaluated
+    efficiently in one pass per fold.
+
+    Adjusted score = mean_cv_R² − sparsity_penalty × (mean_n_nonzero / n_features)
+
+    This prefers solutions with fewer features when R² is similar, directly
+    addressing the failure mode where CV picks a small alpha that passes 80+
+    weak features through to Stage 2.
+
+    sparsity_penalty calibration guide:
+      0.005 — light nudge toward sparsity (behaviorally close to plain CV)
+      0.02  — moderate: ~20 features preferred over ~80 at equal R² (default)
+      0.05  — aggressive: only keep features with clear individual signal
     """
-    # Generate our walk-forward splits as index arrays
+    n_features = X.shape[1]
     splits = list(cv.split(X, dates=dates))
 
-    if model_type == "lasso":
-        cv_model = LassoCV(
-            alphas=n_alphas,
-            cv=splits,
-            max_iter=10000,
-            random_state=42,
-        )
-    else:
-        cv_model = ElasticNetCV(
-            alphas=n_alphas,
-            l1_ratio=l1_ratio,
-            cv=splits,
-            max_iter=10000,
-            random_state=42,
-        )
+    # Build alpha grid from the first fold's training data using the path.
+    # This mirrors how sklearn's LassoCV generates its grid internally.
+    scaler0 = StandardScaler()
+    X0_s = scaler0.fit_transform(X[splits[0][0]])
+    y0 = y[splits[0][0]]
 
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", category=ConvergenceWarning)
-        cv_model.fit(X, y)
+        if model_type == "lasso":
+            alphas_grid, _, _ = lasso_path(X0_s, y0, n_alphas=n_alphas)
+        else:
+            alphas_grid, _, _ = enet_path(X0_s, y0, l1_ratio=l1_ratio, n_alphas=n_alphas)
 
-    best_alpha = float(cv_model.alpha_)
-    best_l1 = float(cv_model.l1_ratio_) if model_type == "elasticnet" else None
+    # For each fold × each alpha: accumulate R² and feature count
+    fold_r2s = np.zeros((len(splits), len(alphas_grid)))
+    fold_nonzeros = np.zeros((len(splits), len(alphas_grid)))
 
-    return best_alpha, best_l1
+    for fold_i, (train_idx, test_idx) in enumerate(splits):
+        scaler = StandardScaler()
+        X_train_s = scaler.fit_transform(X[train_idx])
+        X_test_s = scaler.transform(X[test_idx])
+        y_train = y[train_idx]
+        y_test = y[test_idx]
+
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=ConvergenceWarning)
+            if model_type == "lasso":
+                _, coefs, _ = lasso_path(
+                    X_train_s, y_train, alphas=alphas_grid, max_iter=10000
+                )
+            else:
+                _, coefs, _ = enet_path(
+                    X_train_s, y_train, alphas=alphas_grid,
+                    l1_ratio=l1_ratio, max_iter=10000
+                )
+        # coefs: (n_features, n_alphas)
+        y_preds = X_test_s @ coefs          # (n_test, n_alphas)
+        ss_tot = np.sum((y_test - np.mean(y_test)) ** 2)
+        for j in range(len(alphas_grid)):
+            ss_res = np.sum((y_test - y_preds[:, j]) ** 2)
+            fold_r2s[fold_i, j] = 1 - ss_res / ss_tot if ss_tot > 0 else 0.0
+            fold_nonzeros[fold_i, j] = int(np.sum(coefs[:, j] != 0))
+
+    mean_r2s = fold_r2s.mean(axis=0)
+    mean_nonzeros = fold_nonzeros.mean(axis=0)
+
+    # Penalised score: reward R², penalise feature bloat
+    adj_scores = mean_r2s - sparsity_penalty * (mean_nonzeros / n_features)
+    best_idx = int(np.argmax(adj_scores))
+    best_alpha = float(alphas_grid[best_idx])
+
+    return best_alpha, l1_ratio if model_type == "elasticnet" else None
 
 
 def run_stage1(
@@ -214,6 +254,7 @@ def run_stage1(
     min_train_days: int = 60,
     embargo_days: int = 1,
     n_alphas: int = 50,
+    sparsity_penalty: float = 0.02,
     save: bool = True,
 ) -> Stage1Results:
     """Run Stage 1 feature selection with walk-forward cross-validation.
@@ -258,10 +299,11 @@ def run_stage1(
     X_scaled = scaler.fit_transform(X)
 
     # Find best alpha via walk-forward CV
-    print(f"\nSearching for best alpha ({n_alphas} candidates, {n_splits} folds)...")
+    print(f"\nSearching for best alpha ({n_alphas} candidates, {n_splits} folds, "
+          f"sparsity_penalty={sparsity_penalty})...")
     best_alpha, best_l1 = _find_best_alpha(
         X_scaled, y.values, np.asarray(dates),
-        model_type, cv, l1_ratio, n_alphas,
+        model_type, cv, l1_ratio, n_alphas, sparsity_penalty,
     )
     print(f"Best alpha: {best_alpha:.6f}")
     if best_l1 is not None:

@@ -207,6 +207,133 @@ Results saved to `data/processed/models/stage2/`.
 
 **Note on overfitting**: Default params are deliberately conservative (max_depth=2, high regularization). Early testing showed deeper trees (depth=4) produced ~0.88 overfit gaps. If you relax params, always check the overfit gap.
 
+## Autonomous Research Loop
+
+The research loop runs a predefined queue of experiments automatically, scoring and logging each one. It implements a four-agent design: Quant (proposes experiments), Evaluator (scores), Skeptic (QA checks), and Archivist (writes logs).
+
+### List all experiments
+
+```bash
+python research/loop.py --list
+```
+
+This prints all 18 experiments with their status (pending / completed / failed) without needing `--tickers` or `--start`/`--end`.
+
+### Run the next batch (default: 3 at a time)
+
+```bash
+python research/loop.py --tickers AAPL MSFT GOOGL \
+    --start 2024-01-01 --end 2024-12-31
+```
+
+Runs the next 3 pending experiments, pauses for review. Run again to continue.
+
+### Change how many experiments run per batch
+
+```bash
+python research/loop.py --tickers AAPL MSFT GOOGL \
+    --start 2024-01-01 --end 2024-12-31 \
+    --batch-size 5
+```
+
+### Run all remaining experiments without pausing
+
+```bash
+python research/loop.py --tickers AAPL MSFT GOOGL \
+    --start 2024-01-01 --end 2024-12-31 \
+    --auto
+```
+
+### Start from a specific experiment
+
+```bash
+python research/loop.py --tickers AAPL MSFT GOOGL \
+    --start 2024-01-01 --end 2024-12-31 \
+    --from-exp EXP-010
+```
+
+### Re-run a specific experiment (clears its previous result)
+
+```bash
+python research/loop.py --tickers AAPL MSFT GOOGL \
+    --start 2024-01-01 --end 2024-12-31 \
+    --rerun EXP-001
+```
+
+### Tune sparsity penalty
+
+The sparsity penalty controls feature bloat in Stage 1. Higher values force fewer features to be selected:
+
+```bash
+python research/loop.py --tickers AAPL MSFT GOOGL \
+    --start 2024-01-01 --end 2024-12-31 \
+    --sparsity-penalty 0.05   # aggressive, ~10-20 features
+```
+
+Default is `0.02` (moderate, ~30-40 features). See the 2026-04-17 entry in `docs/decisions.md` for calibration guidance.
+
+### Output
+
+Each experiment produces:
+- **Console output**: real-time Stage 1 and Stage 2 progress
+- **`docs/experiments/EXP-NNN.md`**: full log with config, scores, feature list, Skeptic flags, and Archivist narrative
+- **`docs/experiments/index.json`**: machine-readable leaderboard with all experiment results
+
+### Leaderboard / results
+
+```bash
+# See all experiment scores
+python -c "
+import json
+data = json.load(open('docs/experiments/index.json'))
+exps = sorted(data['experiments'], key=lambda x: x.get('composite_score', -999), reverse=True)
+for e in exps:
+    if e['status'] == 'completed':
+        print(f\"{e['id']:10} score={e.get('composite_score', 'N/A'):.4f}  {e['description']}\")
+"
+```
+
+Or open any `docs/experiments/EXP-NNN.md` file for the full narrative log.
+
+### Composite score formula
+
+```
+score = R²(test) − 0.5 × max(0, train_R² − test_R²) − 0.3 × std(test_R²)
+```
+
+- **Rewards** high out-of-sample R²
+- **Penalises** overfit gap (train >> test)
+- **Penalises** fold instability (high variance across folds)
+
+### Skeptic flags to watch for
+
+| Flag | Meaning |
+|------|---------|
+| `HIGH_R2` | R² > 0.05 — suspiciously good, check for data leakage |
+| `OVERFIT` | Train R² exceeds test R² by > 0.01 |
+| `UNSTABLE` | Fold std > 3× \|mean R²\| — signal isn't consistent |
+| `MANY_FEATURES` | Stage 1 kept > 60 features — try higher `--sparsity-penalty` |
+| `NO_FEATURES` | Stage 1 zeroed all features — alpha too aggressive |
+
+### Adding new experiments
+
+Edit `research/mutations.py` and append to the `MUTATIONS` list:
+
+```python
+{
+    "id": "EXP-019",
+    "description": "lr=0.05 + depth=3 (testing combined best settings)",
+    "config_delta": {},                              # no feature rebuild needed
+    "stage1_args": {},
+    "stage2_args": {"learning_rate": 0.05, "max_depth": 3},
+    "needs_rebuild": False,                          # reuse existing feature parquets
+},
+```
+
+**`needs_rebuild` rule**: Set to `True` only if you change `config_delta` (indicator config changes require new features). Set to `False` for any experiment that only changes Stage 1 or Stage 2 hyperparameters.
+
+**Ordering rule**: Put `needs_rebuild=False` experiments before `needs_rebuild=True` ones to maximise reuse of existing feature parquets.
+
 ## Running Tests
 
 Run the full test suite (167 tests) to verify everything works:
