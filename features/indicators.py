@@ -373,7 +373,8 @@ def compute_intraday_momentum(df: pd.DataFrame, first_n_bars: int) -> pd.Series:
         first_close = group.iloc[idx]["close"]
         session_open = group.iloc[0]["open"]
         ret = (first_close - session_open) / session_open if session_open != 0 else 0.0
-        momentum.extend([ret] * len(group))
+        for i in range(len(group)):
+            momentum.append(ret if i >= idx else float("nan"))
 
     return pd.Series(momentum, index=df.index)
 

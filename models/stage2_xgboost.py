@@ -19,10 +19,11 @@ Usage:
 import json
 import os
 import warnings
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 import numpy as np
 import pandas as pd
+from scipy.stats import spearmanr
 from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.metrics import mean_absolute_error
 
@@ -53,6 +54,22 @@ class Stage2Results:
     shap_importance: dict[str, float]  # feature -> mean |SHAP|
     shap_direction: dict[str, float]  # feature -> SHAP-weighted sign (+ = positive predictor)
     shap_interactions_top: list[dict] | None  # top feature interaction pairs
+    # Cost-adjusted trading metrics (default 10 bps round-trip threshold)
+    cost_threshold: float = 0.001
+    mean_hit_rate: float = 0.0           # directional accuracy across all bars
+    mean_hit_rate_filtered: float = 0.0  # directional accuracy on |pred| > threshold bars only
+    mean_trade_frequency: float = 0.0   # fraction of bars that exceed the threshold
+    mean_net_return_per_bar: float = 0.0  # mean P&L per bar after subtracting round-trip cost
+    # Information Coefficient: Spearman rank-corr between predictions and actuals
+    mean_ic: float = 0.0     # mean IC across folds
+    std_ic: float = 0.0      # std of IC across folds
+    icir: float = 0.0        # IC Information Ratio: mean_ic / std_ic
+    # Breakdown by calendar year (keys are year strings e.g. "2023")
+    per_year_r2: dict[str, float] = field(default_factory=dict)
+    per_year_ic: dict[str, float] = field(default_factory=dict)
+    # Breakdown by ticker (requires ticker column in input df)
+    per_ticker_r2: dict[str, float] = field(default_factory=dict)
+    per_ticker_ic: dict[str, float] = field(default_factory=dict)
 
     def save(self, path: str | None = None) -> str:
         if path is None:
@@ -89,7 +106,7 @@ def _print_results(r: Stage2Results) -> None:
 
 
 def _prepare_data(df: pd.DataFrame, features: list[str], target_col: str):
-    """Extract feature matrix, target, and dates. Drops NaN targets."""
+    """Extract feature matrix, target, dates, and tickers. Drops NaN targets."""
     if target_col not in df.columns:
         available = [c for c in df.columns if c.startswith("target_")]
         raise ValueError(
@@ -109,6 +126,7 @@ def _prepare_data(df: pd.DataFrame, features: list[str], target_col: str):
     X = df_clean[features]
     y = df_clean[target_col]
     dates = df_clean["timestamp"].dt.date
+    tickers = df_clean["ticker"] if "ticker" in df_clean.columns else None
 
     nan_cols = X.columns[X.isna().any()].tolist()
     if nan_cols:
@@ -117,7 +135,7 @@ def _prepare_data(df: pd.DataFrame, features: list[str], target_col: str):
         )
         X = X.fillna(0)
 
-    return X, y, dates
+    return X, y, dates, tickers
 
 
 def _compute_r2(y_true, y_pred):
@@ -143,8 +161,45 @@ def _build_model(params: dict) -> HistGradientBoostingRegressor:
     )
 
 
-def _evaluate_fold(params, X_train, y_train, X_test, y_test):
-    """Fit on train, evaluate on test. Returns model and metrics."""
+def _cost_metrics(y_true: np.ndarray, y_pred: np.ndarray, cost_threshold: float) -> dict:
+    """Compute cost-adjusted trading metrics for one fold's test set.
+
+    Simulates a simple long/short strategy: go long when pred > threshold,
+    short when pred < -threshold, flat otherwise. Subtracts the round-trip
+    cost from every executed trade.
+    """
+    y_true = np.asarray(y_true)
+    y_pred = np.asarray(y_pred)
+    n = len(y_true)
+
+    # Directional accuracy on all bars (ignoring magnitude)
+    hit_rate = float(np.mean(np.sign(y_pred) == np.sign(y_true)))
+
+    # Bars where conviction exceeds round-trip cost
+    active = np.abs(y_pred) > cost_threshold
+    trade_frequency = float(np.mean(active))
+
+    if active.any():
+        hit_rate_filtered = float(
+            np.mean(np.sign(y_pred[active]) == np.sign(y_true[active]))
+        )
+        # P&L = actual_return × trade_direction − cost per trade
+        pnl = np.sign(y_pred[active]) * y_true[active] - cost_threshold
+        mean_net_return_per_bar = float(np.sum(pnl) / n)  # per bar, not per trade
+    else:
+        hit_rate_filtered = 0.0
+        mean_net_return_per_bar = 0.0
+
+    return {
+        "hit_rate": hit_rate,
+        "hit_rate_filtered": hit_rate_filtered,
+        "trade_frequency": trade_frequency,
+        "net_return_per_bar": mean_net_return_per_bar,
+    }
+
+
+def _evaluate_fold(params, X_train, y_train, X_test, y_test, cost_threshold: float = 0.001):
+    """Fit on train, evaluate on test. Returns model, metrics, and test predictions."""
     model = _build_model(params)
     model.fit(X_train, y_train)
 
@@ -156,6 +211,10 @@ def _evaluate_fold(params, X_train, y_train, X_test, y_test):
     test_mae = float(mean_absolute_error(y_test, y_pred_test))
     n_iter = model.n_iter_
 
+    # IC: Spearman rank-correlation between predictions and actuals
+    ic_val = spearmanr(y_pred_test, y_test.values).statistic if len(y_test) > 2 else 0.0
+    ic = float(ic_val) if not np.isnan(ic_val) else 0.0
+
     metrics = {
         "test_r2": float(test_r2),
         "train_r2": float(train_r2),
@@ -163,9 +222,11 @@ def _evaluate_fold(params, X_train, y_train, X_test, y_test):
         "n_iterations": int(n_iter),
         "train_size": len(y_train),
         "test_size": len(y_test),
+        "ic": ic,
+        **_cost_metrics(y_test.values, y_pred_test, cost_threshold),
     }
 
-    return model, metrics
+    return model, metrics, y_pred_test
 
 
 def _compute_shap(model, X, features):
@@ -231,6 +292,7 @@ def run_stage2(
     gbm_params: dict | None = None,
     compute_interactions: bool = True,
     interaction_sample_size: int = 2000,
+    cost_threshold: float = 0.001,
     save: bool = True,
 ) -> Stage2Results:
     """Run Stage 2 gradient boosting + SHAP with walk-forward cross-validation.
@@ -258,7 +320,7 @@ def run_stage2(
     print(f"Stage 2: Gradient Boosting + SHAP")
     print(f"{'=' * 50}")
 
-    X, y, dates = _prepare_data(df, features, target_col)
+    X, y, dates, tickers = _prepare_data(df, features, target_col)
     print(f"Data: {len(X)} rows, {len(features)} features")
     print(f"Target: {target_col}")
     print(f"Date range: {dates.min()} to {dates.max()}")
@@ -297,35 +359,97 @@ def run_stage2(
 
     fold_scores = []
     fold_models = []
+    # Accumulate OOS predictions for cross-sectional breakdowns
+    oos_y_true = []
+    oos_y_pred = []
+    oos_years = []
+    oos_tickers = []
+
     for i, (train_idx, test_idx) in enumerate(cv.split(X, dates=dates)):
-        model, metrics = _evaluate_fold(
+        model, metrics, y_pred_test = _evaluate_fold(
             params,
             X.iloc[train_idx], y.iloc[train_idx],
             X.iloc[test_idx], y.iloc[test_idx],
+            cost_threshold=cost_threshold,
         )
+        # Tag fold with test year (use mode year of test period)
+        test_dates = dates.iloc[test_idx]
+        test_year = int(pd.Series([d.year for d in test_dates]).mode()[0])
+        metrics["test_year"] = test_year
+
         fold_scores.append(metrics)
         fold_models.append(model)
+
+        oos_y_true.extend(y.iloc[test_idx].values)
+        oos_y_pred.extend(y_pred_test)
+        oos_years.extend([d.year for d in test_dates])
+        if tickers is not None:
+            oos_tickers.extend(tickers.iloc[test_idx].values)
+
         print(
-            f"  Fold {i + 1}: test_R²={metrics['test_r2']:.4f}, "
+            f"  Fold {i + 1} ({test_year}): test_R²={metrics['test_r2']:.4f}, "
+            f"IC={metrics['ic']:.4f}, "
             f"train_R²={metrics['train_r2']:.4f}, "
             f"MAE={metrics['test_mae']:.6f}, "
-            f"iters={metrics['n_iterations']}, "
-            f"train={metrics['train_size']}, test={metrics['test_size']}"
+            f"iters={metrics['n_iterations']}"
         )
 
-    # Aggregate metrics
+    # Aggregate scalar metrics
     test_r2s = [f["test_r2"] for f in fold_scores]
     train_r2s = [f["train_r2"] for f in fold_scores]
     test_maes = [f["test_mae"] for f in fold_scores]
+    fold_ics = [f["ic"] for f in fold_scores]
 
     mean_test_r2 = float(np.mean(test_r2s))
     std_test_r2 = float(np.std(test_r2s))
     mean_train_r2 = float(np.mean(train_r2s))
     mean_test_mae = float(np.mean(test_maes))
 
+    mean_hit_rate = float(np.mean([f["hit_rate"] for f in fold_scores]))
+    mean_hit_rate_filtered = float(np.mean([f["hit_rate_filtered"] for f in fold_scores]))
+    mean_trade_frequency = float(np.mean([f["trade_frequency"] for f in fold_scores]))
+    mean_net_return_per_bar = float(np.mean([f["net_return_per_bar"] for f in fold_scores]))
+
+    # IC / ICIR
+    mean_ic = float(np.mean(fold_ics))
+    std_ic = float(np.std(fold_ics))
+    icir = float(mean_ic / std_ic) if std_ic > 1e-9 else 0.0
+
+    # Per-year breakdown from accumulated OOS predictions
+    oos_y_true_arr = np.array(oos_y_true)
+    oos_y_pred_arr = np.array(oos_y_pred)
+    oos_years_arr = np.array(oos_years)
+
+    per_year_r2: dict[str, float] = {}
+    per_year_ic: dict[str, float] = {}
+    for yr in sorted(set(oos_years_arr)):
+        mask = oos_years_arr == yr
+        yt, yp = oos_y_true_arr[mask], oos_y_pred_arr[mask]
+        per_year_r2[str(yr)] = float(_compute_r2(yt, yp))
+        ic_yr = spearmanr(yp, yt).statistic if mask.sum() > 2 else 0.0
+        per_year_ic[str(yr)] = float(ic_yr) if not np.isnan(ic_yr) else 0.0
+
+    # Per-ticker breakdown
+    per_ticker_r2: dict[str, float] = {}
+    per_ticker_ic: dict[str, float] = {}
+    if oos_tickers:
+        oos_tickers_arr = np.array(oos_tickers)
+        for tkr in sorted(set(oos_tickers_arr)):
+            mask = oos_tickers_arr == tkr
+            if mask.sum() < 10:
+                continue
+            yt, yp = oos_y_true_arr[mask], oos_y_pred_arr[mask]
+            per_ticker_r2[tkr] = float(_compute_r2(yt, yp))
+            ic_t = spearmanr(yp, yt).statistic if mask.sum() > 2 else 0.0
+            per_ticker_ic[tkr] = float(ic_t) if not np.isnan(ic_t) else 0.0
+
     print(f"\nMean test R²:  {mean_test_r2:.4f} ± {std_test_r2:.4f}")
     print(f"Mean train R²: {mean_train_r2:.4f}")
     print(f"Overfit gap:   {mean_train_r2 - mean_test_r2:.4f}")
+    print(f"Mean IC:       {mean_ic:.4f} ± {std_ic:.4f}  (ICIR={icir:.2f})")
+    if per_year_r2:
+        year_str = "  ".join(f"{yr}: R²={r2:.4f} IC={per_year_ic[yr]:.4f}" for yr, r2 in sorted(per_year_r2.items()))
+        print(f"Per-year:      {year_str}")
 
     # Fit final model on all data for SHAP analysis
     print("\nFitting final model on full data for SHAP analysis...")
@@ -376,6 +500,18 @@ def run_stage2(
         shap_importance=importance,
         shap_direction=direction,
         shap_interactions_top=interactions,
+        cost_threshold=cost_threshold,
+        mean_hit_rate=mean_hit_rate,
+        mean_hit_rate_filtered=mean_hit_rate_filtered,
+        mean_trade_frequency=mean_trade_frequency,
+        mean_net_return_per_bar=mean_net_return_per_bar,
+        mean_ic=mean_ic,
+        std_ic=std_ic,
+        icir=icir,
+        per_year_r2=per_year_r2,
+        per_year_ic=per_year_ic,
+        per_ticker_r2=per_ticker_r2,
+        per_ticker_ic=per_ticker_ic,
     )
 
     print()

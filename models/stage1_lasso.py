@@ -12,7 +12,8 @@ Usage:
 import json
 import os
 import warnings
-from dataclasses import asdict, dataclass
+from collections import Counter
+from dataclasses import asdict, dataclass, field
 
 import numpy as np
 import pandas as pd
@@ -46,6 +47,8 @@ class Stage1Results:
     mean_test_r2: float
     std_test_r2: float
     mean_test_mae: float
+    # Fraction of CV folds that selected each feature (1.0 = selected every fold)
+    feature_selection_freq: dict[str, float] = field(default_factory=dict)
 
     def save(self, path: str | None = None) -> str:
         if path is None:
@@ -134,13 +137,17 @@ def _evaluate_fold(model, scaler, X_train, y_train, X_test, y_test):
     # MAE
     mae = np.mean(np.abs(y_test - y_pred))
 
-    # Number of non-zero coefficients
-    n_nonzero = int(np.sum(model.coef_ != 0))
+    # Non-zero features and their names (for selection stability tracking)
+    nonzero_mask = model.coef_ != 0
+    n_nonzero = int(np.sum(nonzero_mask))
+    col_names = list(X_train.columns) if hasattr(X_train, "columns") else []
+    selected_in_fold = [col_names[i] for i, nz in enumerate(nonzero_mask) if nz] if col_names else []
 
     return {
         "r2": float(r2),
         "mae": float(mae),
         "n_nonzero": n_nonzero,
+        "selected_features": selected_in_fold,
         "train_size": len(y_train),
         "test_size": len(y_test),
     }
@@ -346,6 +353,13 @@ def run_stage1(
     r2_scores = [f["r2"] for f in fold_scores]
     mae_scores = [f["mae"] for f in fold_scores]
 
+    # Feature selection stability: fraction of folds that selected each feature
+    n_folds = len(fold_scores)
+    selection_counts = Counter()
+    for fs in fold_scores:
+        selection_counts.update(fs.get("selected_features", []))
+    selection_freq = {feat: selection_counts[feat] / n_folds for feat in feature_cols if selection_counts[feat] > 0}
+
     results = Stage1Results(
         model_type=model_type,
         n_features_in=len(feature_cols),
@@ -358,6 +372,7 @@ def run_stage1(
         mean_test_r2=float(np.mean(r2_scores)),
         std_test_r2=float(np.std(r2_scores)),
         mean_test_mae=float(np.mean(mae_scores)),
+        feature_selection_freq=selection_freq,
     )
 
     print()

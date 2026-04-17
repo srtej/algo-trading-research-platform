@@ -295,15 +295,6 @@ for e in exps:
 
 Or open any `docs/experiments/EXP-NNN.md` file for the full narrative log.
 
-### Composite score formula
-
-```
-score = R²(test) − 0.5 × max(0, train_R² − test_R²) − 0.3 × std(test_R²)
-```
-
-- **Rewards** high out-of-sample R²
-- **Penalises** overfit gap (train >> test)
-- **Penalises** fold instability (high variance across folds)
 
 ### Skeptic flags to watch for
 
@@ -314,6 +305,47 @@ score = R²(test) − 0.5 × max(0, train_R² − test_R²) − 0.3 × std(test_
 | `UNSTABLE` | Fold std > 3× \|mean R²\| — signal isn't consistent |
 | `MANY_FEATURES` | Stage 1 kept > 60 features — try higher `--sparsity-penalty` |
 | `NO_FEATURES` | Stage 1 zeroed all features — alpha too aggressive |
+
+### Running proposed experiments
+
+The preferred way to run new experiments beyond the hardcoded 18 is via `docs/experiments/proposed_mutations.json`. Pre-assign real `EXP-NNN` IDs directly (the loop will skip re-assignment if IDs don't start with `PROP-`). Each proposal can specify a `baseline_experiment` field — the loop will then include a metric-by-metric comparison table in the markdown log:
+
+```json
+{
+  "id": "EXP-033",
+  "description": "Architecture champion: depth=3 + lr=0.05",
+  "baseline_experiment": "EXP-032",
+  "config_delta": {},
+  "stage1_args": {},
+  "stage2_args": {"gbm_params": {"max_depth": 3, "learning_rate": 0.05, "max_iter": 300}},
+  "needs_rebuild": false
+}
+```
+
+Run them with:
+
+```bash
+python research/loop.py --tickers AAPL MSFT GOOGL \
+    --start 2023-01-03 --end 2024-12-31 \
+    --from-proposed --auto
+```
+
+Use `python research/propose.py` to generate a formatted context block summarising the experiment leaderboard — paste the output into a Claude Code conversation to get proposed experiments.
+
+### Composite score formula
+
+```
+score = R²(test) − 0.5 × max(0, train_R² − test_R²) − 0.3 × std(test_R²) + 0.001 × max(0, ICIR)
+```
+
+- **Rewards** high out-of-sample R² and consistent IC rank correlation (ICIR > 0)
+- **Penalises** overfit gap (train >> test) and fold instability (high variance across folds)
+
+Additional metrics logged per experiment:
+- **IC / ICIR** — Spearman rank-correlation between predictions and actuals; ICIR = mean IC / std IC
+- **Per-year R² and IC** — whether the signal holds across all calendar years in the dataset
+- **Per-ticker R²/IC** — cross-sectional breadth; `n_tickers_positive_r2` should be > 5/10 for a robust signal
+- **Feature selection stability** — fraction of CV folds that selected each feature; a feature at 1.0 was chosen every fold
 
 ### Adding new experiments
 

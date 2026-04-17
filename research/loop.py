@@ -75,7 +75,7 @@ def save_index(index: dict[str, dict]) -> None:
 
 # ── Per-experiment markdown log ────────────────────────────────────────────────
 
-def write_experiment_log(rec: dict) -> None:
+def write_experiment_log(rec: dict, index: dict | None = None) -> None:
     EXPERIMENTS_DIR.mkdir(parents=True, exist_ok=True)
     s = rec["summary"]
     lines = [
@@ -124,6 +124,108 @@ def write_experiment_log(rec: dict) -> None:
         sign = "+" if direction >= 0 else "−"
         lines.append(f"| `{feat}` | {imp:.6f} | {sign}{abs(direction):.2f} |")
 
+    # Cost-adjusted trading metrics
+    cost_bps = int(round(s.get("cost_threshold", 0.001) * 10000))
+    hit_rate = s.get("hit_rate")
+    hit_filt = s.get("hit_rate_filtered")
+    trade_freq = s.get("trade_frequency")
+    net_ret = s.get("net_return_per_bar")
+
+    lines += ["", f"## Cost-Adjusted Metrics (threshold: {cost_bps} bps round-trip)", ""]
+    if hit_rate is not None:
+        lines += [
+            f"- **Hit rate (all bars):** {hit_rate:.1%}",
+            f"- **Hit rate (\\|pred\\| > {cost_bps} bps):** {hit_filt:.1%}",
+            f"- **Trade frequency:** {trade_freq:.1%} of bars",
+            f"- **Net return per bar:** {net_ret:+.6f}  "
+            f"({'profitable' if net_ret > 0 else 'loss-making'} after costs)",
+        ]
+    else:
+        lines.append("_(not available — experiment pre-dates cost instrumentation)_")
+
+    # Per-fold timeline (chronological walk-forward folds = implicit time series)
+    fold_scores = rec.get("stage2_json", {}).get("fold_scores", [])
+    if fold_scores:
+        _SPARK = " ▁▂▃▄▅▆▇█"
+        r2_vals = [f.get("test_r2", 0.0) for f in fold_scores]
+        r2_min, r2_max = min(r2_vals), max(r2_vals)
+        r2_range = r2_max - r2_min if r2_max != r2_min else 1.0
+
+        def _spark(v: float) -> str:
+            idx = int((v - r2_min) / r2_range * (len(_SPARK) - 1))
+            return _SPARK[max(0, min(idx, len(_SPARK) - 1))]
+
+        spark = "".join(_spark(v) for v in r2_vals)
+        lines += [
+            "",
+            "## Fold Timeline (chronological, earliest → latest)",
+            "",
+            f"  Trend: `{spark}`",
+            "",
+            f"  {'Fold':<6} {'Test R²':>9} {'Train R²':>9} {'Gap':>8} {'MAE':>8} {'Iters':>6}",
+            f"  {'─'*6} {'─'*9} {'─'*9} {'─'*8} {'─'*8} {'─'*6}",
+        ]
+        for i, f in enumerate(fold_scores, 1):
+            tr2 = f.get("test_r2", 0.0)
+            rr2 = f.get("train_r2", 0.0)
+            gap = rr2 - tr2
+            mae = f.get("test_mae", 0.0)
+            iters = f.get("n_iterations", "?")
+            lines.append(
+                f"  {i:<6} {tr2:>9.5f} {rr2:>9.5f} {gap:>8.5f} {mae:>8.5f} {str(iters):>6}"
+            )
+
+    # Baseline comparison
+    baseline_id = rec.get("baseline_experiment")
+    if baseline_id and index and baseline_id in index:
+        bs = index[baseline_id].get("summary", {})
+        lines += [
+            "",
+            f"## Baseline Comparison (vs {baseline_id}: {index[baseline_id].get('description', '')})",
+            "",
+            f"| Metric | This experiment | {baseline_id} | Delta |",
+            "|--------|----------------|---------------|-------|",
+        ]
+        _cmp_metrics = [
+            ("score",          "Composite score"),
+            ("s2_r2",          "Test R²"),
+            ("s2_r2_std",      "R² std"),
+            ("overfitting_gap","Overfit gap"),
+            ("mean_ic",        "Mean IC"),
+            ("icir",           "ICIR"),
+            ("hit_rate_filtered", "Hit rate (filtered)"),
+            ("net_return_per_bar", "Net return/bar"),
+        ]
+        for key, label in _cmp_metrics:
+            curr = s.get(key)
+            base = bs.get(key)
+            if curr is not None and base is not None:
+                delta = curr - base
+                arrow = "▲" if delta > 0 else ("▼" if delta < 0 else "—")
+                lines.append(
+                    f"| {label} | {curr:.6f} | {base:.6f} | {arrow} {delta:+.6f} |"
+                )
+        # Per-year R² side-by-side
+        curr_yr = s.get("per_year_r2", {})
+        base_yr = bs.get("per_year_r2", {})
+        if curr_yr or base_yr:
+            lines += ["", "**Per-year R²:**", ""]
+            all_years = sorted(set(curr_yr) | set(base_yr))
+            for yr in all_years:
+                c = curr_yr.get(yr)
+                b = base_yr.get(yr)
+                if c is not None and b is not None:
+                    lines.append(f"- {yr}: {c:.6f} (this) vs {b:.6f} (baseline) → {c-b:+.6f}")
+                elif c is not None:
+                    lines.append(f"- {yr}: {c:.6f} (this) vs — (no baseline)")
+    elif baseline_id:
+        lines += [
+            "",
+            f"## Baseline Comparison (vs {baseline_id})",
+            "",
+            f"_(baseline experiment not yet in index — run {baseline_id} first)_",
+        ]
+
     lines += ["", "## Skeptic Flags", ""]
     if rec["skeptic_flags"]:
         for flag in rec["skeptic_flags"]:
@@ -143,6 +245,7 @@ def run_experiment(
     end: str,
     force_rebuild: bool = False,
     sparsity_penalty: float = 0.02,
+    index: dict | None = None,
 ) -> dict:
     exp_id = mut["id"]
     desc = mut["description"]
@@ -150,6 +253,7 @@ def run_experiment(
     s1_overrides: dict = mut["stage1_args"]
     s2_overrides: dict = mut["stage2_args"]
     needs_rebuild: bool = mut["needs_rebuild"] or force_rebuild
+    baseline_id: str | None = mut.get("baseline_experiment")
 
     print(f"\n{'=' * 70}")
     print(f"  {exp_id}: {desc}")
@@ -204,12 +308,13 @@ def run_experiment(
             "timestamp": datetime.now().isoformat(), "duration_s": round(duration, 1),
             "tickers": tickers, "start": start, "end": end,
             "config_delta": config_delta, "stage1_args": s1_overrides, "stage2_args": s2_overrides,
+            "baseline_experiment": baseline_id,
             "score": float("-inf"), "status": "FLAG",
             "skeptic_flags": ["NO_FEATURES: Stage 1 selected 0 features"],
             "summary": {"n_features_in": s1.n_features_in, "n_features_selected": 0},
             "stage1_json": dataclasses.asdict(s1), "stage2_json": {},
         }
-        write_experiment_log(rec)
+        write_experiment_log(rec, index=index)
         return rec
 
     # ── Stage 2: gradient boosting + SHAP ─────────────────────────────────────
@@ -244,20 +349,26 @@ def run_experiment(
         "timestamp": datetime.now().isoformat(), "duration_s": round(duration, 1),
         "tickers": tickers, "start": start, "end": end,
         "config_delta": config_delta, "stage1_args": s1_overrides, "stage2_args": s2_overrides,
+        "baseline_experiment": baseline_id,
         "score": round(composite, 6), "status": "FLAG" if flags else "PASS",
         "skeptic_flags": flags,
         "summary": summary,
         "stage1_json": dataclasses.asdict(s1),
         "stage2_json": dataclasses.asdict(s2),
     }
-    write_experiment_log(rec)
+    write_experiment_log(rec, index=index)
     print(f"\n  Score: {composite:.6f}  |  Status: {rec['status']}  |  Duration: {duration:.0f}s")
     return rec
 
 
 # ── Review table printer ───────────────────────────────────────────────────────
 
-def print_review(batch_ids: set[str], index: dict[str, dict]) -> None:
+def print_review(
+    batch_ids: set[str],
+    index: dict[str, dict],
+    proposed_ids: set[str] | None = None,
+) -> None:
+    proposed_ids = proposed_ids or set()
     all_recs = sorted(
         index.values(),
         key=lambda r: r["score"] if r["score"] != float("-inf") else -999,
@@ -278,10 +389,11 @@ def print_review(batch_ids: set[str], index: dict[str, dict]) -> None:
         n_sel = s.get("n_features_selected", "?")
         marker = " ◀" if rec["id"] in batch_ids else ""
         flag_marker = " ⚠" if rec["skeptic_flags"] else ""
+        proposed_marker = " ★" if rec["id"] in proposed_ids else ""
         print(
             f"  {rec['id']:<10} {rec['description'][:38]:<38} "
             f"{rec['score']:>8.5f} {r2:>8.5f} {gap:>7.5f} {str(n_sel):>4} "
-            f"{rec['status']:<8}{marker}{flag_marker}"
+            f"{rec['status']:<8}{marker}{flag_marker}{proposed_marker}"
         )
 
     if batch_ids:
@@ -329,6 +441,14 @@ def main() -> None:
                              "(default: 0.02). Higher = fewer features selected.")
     parser.add_argument("--list", action="store_true",
                         help="Print the mutation queue and exit")
+    parser.add_argument(
+        "--from-proposed", metavar="PATH", nargs="?",
+        const="docs/experiments/proposed_mutations.json",
+        help="Load proposed mutations from JSON (created by research/propose.py) "
+             "and append them to the run queue. Assigns real EXP-NNN IDs "
+             "continuing from the highest completed experiment. "
+             "Default path: docs/experiments/proposed_mutations.json",
+    )
     args = parser.parse_args()
 
     if args.list:
@@ -361,10 +481,40 @@ def main() -> None:
         idx = start_ids.index(args.from_exp)
         pending = [m for m in pending if MUTATIONS.index(m) >= idx]
 
+    # Load LLM-proposed mutations if --from-proposed is set
+    proposed_ids: set[str] = set()
+    if args.from_proposed:
+        proposed_path = Path(args.from_proposed)
+        if not proposed_path.exists():
+            print(f"ERROR: Proposed mutations file not found: {proposed_path}")
+            print("  Run: python research/propose.py --n 5")
+            sys.exit(1)
+        raw_proposals: list[dict] = json.loads(proposed_path.read_text())
+        # If proposals already have real EXP-NNN IDs (from a previous run),
+        # reuse them. Otherwise assign new IDs continuing from the highest
+        # completed experiment and write them back to the file so subsequent
+        # runs don't re-assign and create duplicates.
+        needs_id_write = any(p.get("id", "").startswith("PROP-") for p in raw_proposals)
+        if needs_id_write:
+            max_id = max(
+                (int(k.split("-")[1]) for k in index if k.startswith("EXP-")),
+                default=len(MUTATIONS),
+            )
+            for i, prop in enumerate(raw_proposals):
+                prop["id"] = f"EXP-{max_id + i + 1:03d}"
+            proposed_path.write_text(json.dumps(raw_proposals, indent=2))
+        for prop in raw_proposals:
+            proposed_ids.add(prop["id"])
+            if prop["id"] not in index:
+                pending.append(prop)
+        print(f"  Loaded {len(raw_proposals)} proposal(s) from {proposed_path}")
+        print(f"  Assigned IDs: {', '.join(sorted(proposed_ids))}")
+
     if not pending:
         print("\nAll experiments in the queue are already completed.")
-        print("Use --rerun <ID> to rerun one, or add new mutations to research/mutations.py.")
-        print_review(set(), index)
+        print("Use --rerun <ID> to rerun one, add new mutations to research/mutations.py,")
+        print("or run: python research/propose.py --n 5  to generate LLM proposals.")
+        print_review(set(), index, proposed_ids)
         return
 
     print(f"\nAlgo Trading Research Loop")
@@ -391,6 +541,7 @@ def main() -> None:
                     mut, args.tickers, args.start, args.end,
                     force_rebuild=force_rebuild,
                     sparsity_penalty=args.sparsity_penalty,
+                    index=index,
                 )
             except Exception as exc:
                 print(f"\n  ERROR in {mut['id']}: {exc}")
@@ -413,10 +564,11 @@ def main() -> None:
             batch_ids.add(mut["id"])
             force_rebuild = False
 
-        print_review(batch_ids, index)
+        print_review(batch_ids, index, proposed_ids)
 
         if not pending:
-            print("\n  All queued experiments complete. Add more mutations to research/mutations.py.")
+            print("\n  All queued experiments complete.")
+            print("  Run: python research/propose.py --n 5  to generate the next batch of proposals.")
             break
 
         if not args.auto:

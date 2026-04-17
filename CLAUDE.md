@@ -67,9 +67,11 @@ See `docs/decisions.md` (2026-04-05 entry) for full rationale.
   - `targets.py` — forward-looking target variables (isolated to prevent lookahead bias)
   - `pipeline.py` — orchestrator: load → compute → assemble → save
 - `research/` — autonomous experiment loop (multi-agent research system)
-  - `loop.py` — main orchestrator; run with `python research/loop.py --tickers ... --start ... --end ...`
-  - `mutations.py` — predefined experiment queue (18 experiments across horizons, model params, ablations)
-  - `evaluator.py` — composite scoring: R²(test) − overfit penalty − instability penalty
+  - `loop.py` — main orchestrator; run with `python research/loop.py --tickers ... --start ... --end ...`; supports `--from-proposed` to run experiments from `proposed_mutations.json`; each experiment log includes a **Baseline Comparison** section when `baseline_experiment` is set in the mutation
+  - `mutations.py` — hardcoded experiment queue (18 experiments across horizons, model params, ablations)
+  - `proposer.py` — formats completed experiment history as context for the quant agent (no API calls; paste output into Claude Code conversation to propose next experiments)
+  - `propose.py` — CLI: `python research/propose.py` — prints formatted experiment context for pasting into conversation
+  - `evaluator.py` — composite scoring: R²(test) − overfit penalty − instability penalty + ICIR bonus; `summarize()` also returns IC/ICIR, per-year R²/IC, per-ticker R²/IC, feature selection stability
   - `skeptic.py` — QA checks: flags leakage, overfitting, instability, empty/bloated feature sets
 - `data/raw/` — immutable source data (prices, constituents)
 - `data/processed/` — derived datasets:

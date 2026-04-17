@@ -1,0 +1,84 @@
+[
+  {
+    "id": "EXP-032",
+    "description": "Clean baseline: default config, 30-min target, rebuild from fixed code",
+    "reasoning": "All prior experiments used the biased compute_intraday_momentum implementation. This is the first clean run — same architecture as EXP-001 (depth=2, lr=0.01) but with features rebuilt from the fixed indicator code. Establishes the true performance floor: if R² is near zero, there is no exploitable signal. Every other clean experiment is interpreted relative to this.",
+    "baseline_experiment": null,
+    "config_delta": {},
+    "stage1_args": {},
+    "stage2_args": {},
+    "needs_rebuild": true
+  },
+  {
+    "id": "EXP-033",
+    "description": "Architecture champion: depth=3 + lr=0.05, clean features",
+    "reasoning": "EXP-019 was the strongest experiment in the biased runs (score=0.0345) using depth=3 + lr=0.05. The relative advantage over the baseline was consistent across the biased regime. This reruns the same architecture on clean features to confirm whether the nonlinear capacity and learning rate findings survive bias removal. Reuses EXP-032 feature parquets (same config, no rebuild needed).",
+    "baseline_experiment": "EXP-032",
+    "config_delta": {},
+    "stage1_args": {},
+    "stage2_args": {
+      "gbm_params": {
+        "max_depth": 3,
+        "learning_rate": 0.05,
+        "max_iter": 300
+      }
+    },
+    "needs_rebuild": false
+  },
+  {
+    "id": "EXP-034",
+    "description": "Lower-overfit alternative: depth=2 + lr=0.1, clean features",
+    "reasoning": "EXP-021 (depth=2, lr=0.1) had a near-zero overfitting gap (0.0005) vs EXP-019's gap of 0.0027, at the cost of some R². On clean data the overfitting dynamics may shift — this tests whether lr=0.1 generalizes better when the spurious momentum signal is removed. Reuses EXP-032 feature parquets. Baseline is EXP-032 (single architecture change: lr 0.01→0.1).",
+    "baseline_experiment": "EXP-032",
+    "config_delta": {},
+    "stage1_args": {},
+    "stage2_args": {
+      "gbm_params": {
+        "max_depth": 2,
+        "learning_rate": 0.1,
+        "max_iter": 300
+      }
+    },
+    "needs_rebuild": false
+  },
+  {
+    "id": "EXP-035",
+    "description": "Momentum window breadth: [3,6,12,18,24] + depth=3 + lr=0.05",
+    "reasoning": "EXP-026/027 suggested mom_24 (2-hour momentum) displaced mom_18 as the #1 SHAP feature, but that finding is suspect because wider windows introduced more contaminated rows. This reruns the expanded momentum config on clean features to isolate whether the 2-hour signal is real or was entirely bias-driven. Must rebuild features (new window config). Baseline is EXP-033 — same architecture, only feature set changes.",
+    "baseline_experiment": "EXP-033",
+    "config_delta": {
+      "indicators": {
+        "intraday_momentum": {
+          "first_hour_bars": [3, 6, 12, 18, 24]
+        }
+      }
+    },
+    "stage1_args": {},
+    "stage2_args": {
+      "gbm_params": {
+        "max_depth": 3,
+        "learning_rate": 0.05,
+        "max_iter": 300
+      }
+    },
+    "needs_rebuild": true
+  },
+  {
+    "id": "EXP-036",
+    "description": "15-min target with architecture champion: depth=3 + lr=0.05",
+    "reasoning": "EXP-020 tested 15-min target at depth=2 + lr=0.05 but never combined it with depth=3. The 15-min horizon is a different practical trading question — shorter holding period, higher execution frequency. Reuses EXP-032 feature parquets (target columns are stored separately). Baseline is EXP-033 — same architecture, only target horizon changes (30-min → 15-min).",
+    "baseline_experiment": "EXP-033",
+    "config_delta": {},
+    "stage1_args": {
+      "target_col": "target_fwd_ret_3"
+    },
+    "stage2_args": {
+      "gbm_params": {
+        "max_depth": 3,
+        "learning_rate": 0.05,
+        "max_iter": 300
+      }
+    },
+    "needs_rebuild": false
+  }
+]

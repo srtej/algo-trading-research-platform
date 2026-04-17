@@ -2,6 +2,25 @@
 
 Records key decisions and their rationale so they don't get re-debated in future sessions.
 
+## 2026-04-17: Clean rerun confirms no signal in current feature set
+- **Decision**: Discard all 31 prior experiment results and stop tuning model hyperparameters until the feature set is redesigned.
+- **Why**: A lookahead bug in `compute_intraday_momentum` contaminated all prior experiments. After fixing the bug and rerunning EXP-032–036 on clean features, all five showed near-zero or negative R² (range: −0.0029 to −0.0005), ICIR < 1.0, and only 1–3 of 10 tickers with positive R². The prior positive scores (0.002–0.035) were entirely artificial — `intraday_mom_18` which dominated SHAP in every prior experiment is now absent from all top feature lists. The current feature set (volume oscillators, MA crossovers, RSI, Bollinger, stochastic) has no demonstrated predictive power for 30-minute forward returns on the 10-ticker universe once the bias is removed.
+- **Path forward**: Rethink feature engineering. Candidates with genuine predictive literature: opening range breakout (position relative to first-N-bar high/low, valid only after bar N closes), VWAP deviation trajectory (rate of change, not just current level), overnight gap + first-bar reaction, and relative sector momentum (cross-sectional signal). Do not resume hyperparameter tuning until at least one feature shows positive IC on clean data.
+
+## 2026-04-17: Intraday momentum lookahead bug — fix and test coverage
+- **Decision**: Fixed `compute_intraday_momentum` in `features/indicators.py` to NaN-pad bars before the reference bar, and added two tests to `tests/test_bias.py` to permanently guard the invariant.
+- **Why**: The original implementation used `momentum.extend([ret] * len(group))` — broadcasting bar N's close value to all 78 bars of the session, including bars 0 through N−2 which hadn't seen bar N yet. The contamination fraction scaled with window size: mom_18 contaminated 22% of rows per session; mom_36 contaminated 45%. This is why HIGH_R2 flags appeared on EXP-030/031 (which added mom_30/36) but not on earlier experiments — the bias grew as windows widened.
+- **Fix**: `momentum.append(ret if i >= idx else float("nan"))` — early-session bars are NaN and are dropped from training. Two tests were added: `test_early_session_bars_are_nan` (structural invariant) and `test_changing_reference_bar_close_does_not_affect_early_bars` (adversarial: mutates bar N's close to an extreme value to prove no broadcast).
+
+## 2026-04-17: New evaluation metrics: IC/ICIR, per-year, per-ticker, feature stability
+- **Decision**: Added four new metrics categories to `Stage1Results` and `Stage2Results`, surfaced in experiment logs and the evaluator summary.
+- **Why**: R² alone is insufficient. It doesn't distinguish consistent signal from one lucky fold; it doesn't reveal whether the signal holds across years or is driven by one ticker; and it doesn't show whether Stage 1 is stably selecting the same features across folds.
+  - **IC/ICIR** (`mean_ic`, `std_ic`, `icir`): Spearman rank-correlation between predictions and actuals. ICIR = mean IC / std IC. ICIR > 1.0 is the threshold for a signal worth trading; it directly measures cross-fold consistency.
+  - **Per-year R²/IC** (`per_year_r2`, `per_year_ic`): Does the signal hold in 2023 AND 2024? A result that works in only one year is likely a regime artifact.
+  - **Per-ticker R²/IC** (`per_ticker_r2`, `per_ticker_ic`, `n_tickers_positive_r2`): Is the signal broad across stocks or driven by 1–2 outliers? A genuine structural signal should be positive in ≥ 6/10 tickers.
+  - **Feature selection stability** (`feature_selection_freq` in Stage1Results): What fraction of CV folds selected each feature? A feature selected in 1/5 folds is noise that got through regularisation by chance.
+- **Composite score** updated: `score = R²(test) − 0.5 × overfit_gap − 0.3 × std(R²) + 0.001 × max(0, ICIR)`.
+
 ## 2026-04-17: Autonomous research loop (multi-agent experiment system)
 - **Decision**: Built `research/` package with an autonomous experiment loop, replacing ad-hoc manual runs.
 - **Why**: Manual iteration (change config → run stage1 → run stage2 → read output → repeat) doesn't scale. The loop codifies 18 experiments, runs them sequentially, applies consistent scoring, and persists results to `docs/experiments/`. Four agent roles: Quant (proposes mutations), Evaluator (scores), Skeptic (flags bias/overfit), Archivist (writes logs). Currently the Quant uses a static queue; the upgrade path is a Claude API call that reads the leaderboard and proposes adaptively.

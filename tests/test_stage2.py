@@ -36,7 +36,7 @@ class TestPrepareDataStage2:
             )
 
     def test_drops_nan_targets(self, feature_matrix_for_modeling):
-        X, y, dates = _prepare_data(
+        X, y, dates, _ = _prepare_data(
             feature_matrix_for_modeling,
             ["feat_momentum", "feat_volume"],
             "target_fwd_ret_6",
@@ -45,7 +45,7 @@ class TestPrepareDataStage2:
 
     def test_returns_only_specified_features(self, feature_matrix_for_modeling):
         features = ["feat_momentum", "feat_volume"]
-        X, y, dates = _prepare_data(
+        X, y, dates, _ = _prepare_data(
             feature_matrix_for_modeling, features, "target_fwd_ret_6"
         )
         assert list(X.columns) == features

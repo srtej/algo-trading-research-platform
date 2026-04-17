@@ -198,6 +198,63 @@ class TestWarmupNaN:
 # Meta Column Exclusion
 # ──────────────────────────────────────────────────────────────────────
 
+class TestIntradayMomentumNoLookahead:
+    """compute_intraday_momentum must not broadcast bar N's close to bars before N."""
+
+    def _make_session_df(self, n_bars: int = 10, n_days: int = 2) -> pd.DataFrame:
+        rows = []
+        base = pd.Timestamp("2024-01-02 14:30:00", tz="UTC")
+        for day in range(n_days):
+            day_open = base + pd.Timedelta(days=day)
+            for bar in range(n_bars):
+                rows.append({
+                    "timestamp": day_open + pd.Timedelta(minutes=5 * bar),
+                    "open": 100.0 + bar,
+                    "close": 100.0 + bar + 0.5,
+                    "high": 101.0 + bar,
+                    "low": 99.0 + bar,
+                    "volume": 1000,
+                    "vwap": 100.0 + bar,
+                    "trade_count": 10,
+                })
+        return pd.DataFrame(rows).reset_index(drop=True)
+
+    def test_early_session_bars_are_nan(self):
+        """Bars before bar N must be NaN — they haven't seen bar N's close yet."""
+        df = self._make_session_df(n_bars=10, n_days=2)
+        first_n = 6
+        result = ind.compute_intraday_momentum(df, first_n_bars=first_n)
+        idx = first_n - 1  # 0-based index of reference bar
+        for day_start in [0, 10]:
+            for bar in range(idx):
+                assert pd.isna(result.iloc[day_start + bar]), (
+                    f"Bar {bar} (before reference bar {idx}) should be NaN, got {result.iloc[day_start + bar]}"
+                )
+            for bar in range(idx, 10):
+                assert not pd.isna(result.iloc[day_start + bar]), (
+                    f"Bar {bar} (at or after reference bar {idx}) should be non-NaN"
+                )
+
+    def test_changing_reference_bar_close_does_not_affect_early_bars(self):
+        """Mutating bar N's close must not change bars 0..N-2 — proves no broadcast."""
+        df = self._make_session_df(n_bars=10, n_days=1)
+        first_n = 5
+        result_before = ind.compute_intraday_momentum(df.copy(), first_n_bars=first_n)
+
+        df2 = df.copy()
+        df2.loc[first_n - 1, "close"] = 999.0  # drastically change bar N's close
+        result_after = ind.compute_intraday_momentum(df2, first_n_bars=first_n)
+
+        idx = first_n - 1
+        for bar in range(idx):
+            before = result_before.iloc[bar]
+            after = result_after.iloc[bar]
+            both_nan = pd.isna(before) and pd.isna(after)
+            assert both_nan or before == after, (
+                f"Bar {bar} changed from {before} to {after} after mutating bar {idx}'s close — intra-session lookahead!"
+            )
+
+
 class TestMetaColumnExclusion:
     """Raw price data should never leak into model features."""
 
