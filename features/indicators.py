@@ -200,18 +200,15 @@ def compute_returns(close: pd.Series, window: int) -> pd.Series:
 
 def compute_rolling_volatility(close: pd.Series, window: int) -> pd.Series:
     """Rolling standard deviation of 1-bar returns."""
-    returns = close.pct_change()
-    return returns.rolling(window).std()
+    return close.pct_change().rolling(window).std()
 
 
 def compute_rolling_skew(close: pd.Series, window: int) -> pd.Series:
-    returns = close.pct_change()
-    return returns.rolling(window).skew()
+    return close.pct_change().rolling(window).skew()
 
 
 def compute_rolling_kurtosis(close: pd.Series, window: int) -> pd.Series:
-    returns = close.pct_change()
-    return returns.rolling(window).kurt()
+    return close.pct_change().rolling(window).kurt()
 
 
 # ---------------------------------------------------------------------------

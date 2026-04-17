@@ -151,24 +151,16 @@ def validate_config(config: dict) -> None:
     """Raise ValueError if config has obviously wrong values."""
     indicators = config.get("indicators", {})
 
-    for key in ("sma", "ema", "rsi", "atr", "atr_ratio", "volume_ratio",
+    for key in ("sma", "ema", "ma_deviation", "rsi", "atr", "atr_ratio", "volume_ratio",
                 "volume_momentum", "returns", "rolling_volatility",
                 "rolling_skew", "rolling_kurtosis", "price_acceleration",
                 "channel", "obv_slope"):
         if key in indicators and isinstance(indicators[key], dict):
-            windows = indicators[key].get("windows", [])
-            for w in windows:
-                if w < 1:
-                    raise ValueError(f"{key} window must be >= 1, got {w}")
-                if w > BARS_PER_SESSION:
+            for w in indicators[key].get("windows", []):
+                if not (1 <= w <= BARS_PER_SESSION):
                     raise ValueError(
-                        f"{key} window {w} exceeds bars per session ({BARS_PER_SESSION})"
+                        f"{key} window {w} out of range [1, {BARS_PER_SESSION}]"
                     )
-
-    if "ma_deviation" in indicators:
-        for w in indicators["ma_deviation"].get("windows", []):
-            if w < 1 or w > BARS_PER_SESSION:
-                raise ValueError(f"ma_deviation window out of range: {w}")
 
     for entry in indicators.get("macd", []):
         if entry["fast"] >= entry["slow"]:

@@ -24,60 +24,32 @@ if TYPE_CHECKING:
 
 def check(s1: "Stage1Results", s2: "Stage2Results") -> list[str]:
     """Return a list of flag strings. Empty = clean."""
-    flags: list[str] = []
-
     r2 = s2.mean_test_r2
     train_r2 = s2.mean_train_r2
     std_r2 = s2.std_test_r2
     gap = train_r2 - r2
     n_sel = s1.n_features_selected
 
-    # Suspiciously good — possible leakage
-    if r2 > 0.05:
-        flags.append(
-            f"HIGH_R2: test_r2={r2:.4f} is unusually high for intraday — "
-            "check for lookahead bias or data leakage"
-        )
-
-    # Model worse than predicting the mean
-    if r2 < -0.005:
-        flags.append(
-            f"NEGATIVE_R2: test_r2={r2:.4f} — model underperforms a constant predictor"
-        )
-
-    # Overfitting
-    if gap > 0.01:
-        flags.append(
-            f"OVERFIT: train_r2={train_r2:.4f} vs test_r2={r2:.4f}, "
-            f"gap={gap:.4f} — consider shallower trees or stronger regularisation"
-        )
-
-    # Fold-to-fold instability
-    if std_r2 > 0 and abs(r2) > 0 and std_r2 > 3 * abs(r2):
-        flags.append(
-            f"UNSTABLE: std_r2={std_r2:.4f} >> |mean_r2|={abs(r2):.4f} — "
-            "results vary too much across folds to trust the mean"
-        )
-
-    # Stage 1 selected nothing
-    if n_sel == 0:
-        flags.append(
-            "NO_FEATURES: Stage 1 selected 0 features — "
-            "regularisation is too aggressive or signal is absent"
-        )
-
-    # Too many features
-    if n_sel > 60:
-        flags.append(
-            f"MANY_FEATURES: {n_sel}/{s1.n_features_in} features selected — "
-            "regularisation may be too weak, risk of overfitting in Stage 2"
-        )
-
-    # Stage 1 itself has poor linear signal
-    if s1.mean_test_r2 < -0.01:
-        flags.append(
-            f"S1_POOR: Stage 1 walk-forward R²={s1.mean_test_r2:.4f} — "
-            "linear model finds no signal; Stage 2 results unreliable"
-        )
-
-    return flags
+    checks = [
+        (r2 > 0.05,
+         f"HIGH_R2: test_r2={r2:.4f} is unusually high for intraday — "
+         "check for lookahead bias or data leakage"),
+        (r2 < -0.005,
+         f"NEGATIVE_R2: test_r2={r2:.4f} — model underperforms a constant predictor"),
+        (gap > 0.01,
+         f"OVERFIT: train_r2={train_r2:.4f} vs test_r2={r2:.4f}, "
+         f"gap={gap:.4f} — consider shallower trees or stronger regularisation"),
+        (std_r2 > 0 and abs(r2) > 0 and std_r2 > 3 * abs(r2),
+         f"UNSTABLE: std_r2={std_r2:.4f} >> |mean_r2|={abs(r2):.4f} — "
+         "results vary too much across folds to trust the mean"),
+        (n_sel == 0,
+         "NO_FEATURES: Stage 1 selected 0 features — "
+         "regularisation is too aggressive or signal is absent"),
+        (n_sel > 60,
+         f"MANY_FEATURES: {n_sel}/{s1.n_features_in} features selected — "
+         "regularisation may be too weak, risk of overfitting in Stage 2"),
+        (s1.mean_test_r2 < -0.01,
+         f"S1_POOR: Stage 1 walk-forward R²={s1.mean_test_r2:.4f} — "
+         "linear model finds no signal; Stage 2 results unreliable"),
+    ]
+    return [msg for cond, msg in checks if cond]

@@ -19,66 +19,70 @@ from features import targets as tgt
 ALL_TARGETS = ["fwd_ret_3", "fwd_ret_6", "fwd_ret_12", "fwd_ret_24", "fwd_dir_6", "fwd_dir_12"]
 
 
+_MA_DEV_FUNCS = {"sma": ind.compute_ma_deviation_sma, "ema": ind.compute_ma_deviation_ema}
+
+# Simple windowed indicators: (config_key, col_prefix, func, input_col)
+# input_col is a column name passed as the first argument; None means pass the full df.
+_WINDOWED_SCALAR = [
+    ("sma",                "sma",         ind.compute_sma,                "close"),
+    ("ema",                "ema",         ind.compute_ema,                "close"),
+    ("rsi",                "rsi",         ind.compute_rsi,                "close"),
+    ("volume_ratio",       "vol_ratio",   ind.compute_volume_ratio,       "volume"),
+    ("volume_momentum",    "vol_mom",     ind.compute_volume_momentum,    "volume"),
+    ("returns",            "ret",         ind.compute_returns,            "close"),
+    ("rolling_volatility", "rvol",        ind.compute_rolling_volatility, "close"),
+    ("rolling_skew",       "rskew",       ind.compute_rolling_skew,       "close"),
+    ("rolling_kurtosis",   "rkurt",       ind.compute_rolling_kurtosis,   "close"),
+    ("price_acceleration", "price_accel", ind.compute_price_acceleration, "close"),
+]
+
+
 def _compute_indicators(df: pd.DataFrame, config: dict) -> pd.DataFrame:
     """Compute all configured indicators and join them to the input DataFrame."""
     result = df.copy()
     cfg = config["indicators"]
 
-    # SMA
-    for w in cfg.get("sma", {}).get("windows", []):
-        result[f"sma_{w}"] = ind.compute_sma(df["close"], w)
+    # Simple windowed indicators (close or volume input, single output column)
+    for key, prefix, func, col in _WINDOWED_SCALAR:
+        for w in cfg.get(key, {}).get("windows", []):
+            result[f"{prefix}_{w}"] = func(df[col], w)
 
-    # EMA
-    for w in cfg.get("ema", {}).get("windows", []):
-        result[f"ema_{w}"] = ind.compute_ema(df["close"], w)
-
-    # MA deviation
+    # MA deviation (two types × N windows)
     ma_dev = cfg.get("ma_deviation", {})
     for w in ma_dev.get("windows", []):
-        for ma_type in ma_dev.get("types", []):
-            if ma_type == "sma":
-                result[f"ma_dev_sma_{w}"] = ind.compute_ma_deviation_sma(df["close"], w)
-            elif ma_type == "ema":
-                result[f"ma_dev_ema_{w}"] = ind.compute_ma_deviation_ema(df["close"], w)
+        for t in ma_dev.get("types", []):
+            result[f"ma_dev_{t}_{w}"] = _MA_DEV_FUNCS[t](df["close"], w)
 
     # MA crossovers
     for entry in cfg.get("ma_crossover", []):
         f, s = entry["fast"], entry["slow"]
         result[f"ma_cross_{f}_{s}"] = ind.compute_ma_crossover(df["close"], f, s)
 
-    # RSI
-    for w in cfg.get("rsi", {}).get("windows", []):
-        result[f"rsi_{w}"] = ind.compute_rsi(df["close"], w)
-
-    # Stochastic
+    # Stochastic (multi-column output)
     for entry in cfg.get("stochastic", []):
-        stoch_df = ind.compute_stochastic(
-            df["high"], df["low"], df["close"],
-            entry["k_window"], entry["d_window"],
-        )
-        result = pd.concat([result, stoch_df], axis=1)
+        result = pd.concat([result, ind.compute_stochastic(
+            df["high"], df["low"], df["close"], entry["k_window"], entry["d_window"],
+        )], axis=1)
 
     # Williams %R
     for w in cfg.get("williams_r", {}).get("windows", []):
-        result[f"williams_r_{w}"] = ind.compute_williams_r(
-            df["high"], df["low"], df["close"], w,
-        )
+        result[f"williams_r_{w}"] = ind.compute_williams_r(df["high"], df["low"], df["close"], w)
 
-    # MACD
+    # MACD (multi-column output)
     for entry in cfg.get("macd", []):
-        macd_df = ind.compute_macd(df["close"], entry["fast"], entry["slow"], entry["signal"])
-        result = pd.concat([result, macd_df], axis=1)
+        result = pd.concat([result, ind.compute_macd(
+            df["close"], entry["fast"], entry["slow"], entry["signal"],
+        )], axis=1)
 
-    # Bollinger Bands
+    # Bollinger Bands (multi-column output)
     for entry in cfg.get("bollinger", []):
-        bb_df = ind.compute_bollinger(df["close"], entry["window"], entry["num_std"])
-        result = pd.concat([result, bb_df], axis=1)
+        result = pd.concat([result, ind.compute_bollinger(
+            df["close"], entry["window"], entry["num_std"],
+        )], axis=1)
 
-    # ATR
+    # ATR / ATR ratio (HLC inputs)
     for w in cfg.get("atr", {}).get("windows", []):
         result[f"atr_{w}"] = ind.compute_atr(df["high"], df["low"], df["close"], w)
-
-    # ATR ratio
     for w in cfg.get("atr_ratio", {}).get("windows", []):
         result[f"atr_ratio_{w}"] = ind.compute_atr_ratio(df["high"], df["low"], df["close"], w)
 
@@ -86,83 +90,27 @@ def _compute_indicators(df: pd.DataFrame, config: dict) -> pd.DataFrame:
     if cfg.get("vwap_deviation"):
         result["vwap_dev"] = ind.compute_vwap_deviation(df)
 
-    # Volume ratio
-    for w in cfg.get("volume_ratio", {}).get("windows", []):
-        result[f"vol_ratio_{w}"] = ind.compute_volume_ratio(df["volume"], w)
-
-    # Volume momentum
-    for w in cfg.get("volume_momentum", {}).get("windows", []):
-        result[f"vol_mom_{w}"] = ind.compute_volume_momentum(df["volume"], w)
-
-    # Returns
-    for w in cfg.get("returns", {}).get("windows", []):
-        result[f"ret_{w}"] = ind.compute_returns(df["close"], w)
-
-    # Rolling volatility
-    for w in cfg.get("rolling_volatility", {}).get("windows", []):
-        result[f"rvol_{w}"] = ind.compute_rolling_volatility(df["close"], w)
-
-    # Rolling skew
-    for w in cfg.get("rolling_skew", {}).get("windows", []):
-        result[f"rskew_{w}"] = ind.compute_rolling_skew(df["close"], w)
-
-    # Rolling kurtosis
-    for w in cfg.get("rolling_kurtosis", {}).get("windows", []):
-        result[f"rkurt_{w}"] = ind.compute_rolling_kurtosis(df["close"], w)
-
-    # Price acceleration
-    for w in cfg.get("price_acceleration", {}).get("windows", []):
-        result[f"price_accel_{w}"] = ind.compute_price_acceleration(df["close"], w)
-
-    # Bar metrics
+    # Bar metrics, channel, OBV slope
     if cfg.get("bar_metrics"):
-        bar_df = ind.compute_bar_metrics(df)
-        result = pd.concat([result, bar_df], axis=1)
-
-    # Channel
+        result = pd.concat([result, ind.compute_bar_metrics(df)], axis=1)
     for w in cfg.get("channel", {}).get("windows", []):
-        ch_df = ind.compute_channel(df["high"], df["low"], df["close"], w)
-        result = pd.concat([result, ch_df], axis=1)
-
-    # OBV slope
+        result = pd.concat([result, ind.compute_channel(df["high"], df["low"], df["close"], w)], axis=1)
     for w in cfg.get("obv_slope", {}).get("windows", []):
         result[f"obv_slope_{w}"] = ind.compute_obv_slope(df, w)
 
-    # Gap
+    # Gap, consecutive bars
     if cfg.get("gap"):
         result["gap"] = ind.compute_gap(df)
-
-    # Consecutive bars
     if cfg.get("consecutive_bars"):
-        consec_df = ind.compute_consecutive_bars(df["close"])
-        result = pd.concat([result, consec_df], axis=1)
+        result = pd.concat([result, ind.compute_consecutive_bars(df["close"])], axis=1)
 
-    # Opening range (now supports list of configs)
-    or_cfg = cfg.get("opening_range")
-    if or_cfg:
-        if isinstance(or_cfg, list):
-            for entry in or_cfg:
-                or_df = ind.compute_opening_range(df, entry["minutes"])
-                result = pd.concat([result, or_df], axis=1)
-        elif isinstance(or_cfg, dict):
-            or_df = ind.compute_opening_range(df, or_cfg["minutes"])
-            result = pd.concat([result, or_df], axis=1)
-
-    # Intraday momentum (now supports list of bar counts)
-    im_cfg = cfg.get("intraday_momentum")
-    if im_cfg:
-        bars_list = im_cfg.get("first_hour_bars", [])
-        if isinstance(bars_list, int):
-            bars_list = [bars_list]
-        for n in bars_list:
-            result[f"intraday_mom_{n}"] = ind.compute_intraday_momentum(df, n)
-
-    # Time features
+    # Opening range, intraday momentum, time features, cumulative return
+    for entry in cfg.get("opening_range", []):
+        result = pd.concat([result, ind.compute_opening_range(df, entry["minutes"])], axis=1)
+    for n in cfg.get("intraday_momentum", {}).get("first_hour_bars", []):
+        result[f"intraday_mom_{n}"] = ind.compute_intraday_momentum(df, n)
     if cfg.get("time_features"):
-        time_df = ind.compute_time_features(df)
-        result = pd.concat([result, time_df], axis=1)
-
-    # Cumulative intraday return
+        result = pd.concat([result, ind.compute_time_features(df)], axis=1)
     if cfg.get("cumulative_return"):
         result["cum_ret"] = ind.compute_cumulative_return(df)
 
@@ -170,23 +118,15 @@ def _compute_indicators(df: pd.DataFrame, config: dict) -> pd.DataFrame:
 
 
 def _compute_target(df: pd.DataFrame, target: str) -> pd.Series:
-    """Parse a target spec string and compute it.
-
-    Supported formats:
-        'fwd_ret_N'  — forward return over N bars
-        'fwd_dir_N'  — forward direction (binary) over N bars
-    """
+    """Parse target spec ('fwd_ret_N' or 'fwd_dir_N') and compute it."""
     parts = target.split("_")
-    if len(parts) == 3 and parts[0] == "fwd" and parts[1] == "ret":
+    if len(parts) == 3 and parts[0] == "fwd":
         bars = int(parts[2])
-        return tgt.forward_return(df["close"], bars)
-    elif len(parts) == 3 and parts[0] == "fwd" and parts[1] == "dir":
-        bars = int(parts[2])
-        return tgt.forward_direction(df["close"], bars)
-    else:
-        raise ValueError(
-            f"Unknown target '{target}'. Use 'fwd_ret_N' or 'fwd_dir_N'."
-        )
+        if parts[1] == "ret":
+            return tgt.forward_return(df["close"], bars)
+        if parts[1] == "dir":
+            return tgt.forward_direction(df["close"], bars)
+    raise ValueError(f"Unknown target '{target}'. Use 'fwd_ret_N' or 'fwd_dir_N'.")
 
 
 def _save_features(df: pd.DataFrame, ticker: str) -> int:

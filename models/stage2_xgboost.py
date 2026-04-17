@@ -19,7 +19,7 @@ Usage:
 import json
 import os
 import warnings
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 import numpy as np
 import pandas as pd
@@ -54,58 +54,38 @@ class Stage2Results:
     shap_direction: dict[str, float]  # feature -> SHAP-weighted sign (+ = positive predictor)
     shap_interactions_top: list[dict] | None  # top feature interaction pairs
 
-    def summary(self) -> str:
-        lines = [
-            f"Stage 2 Gradient Boosting + SHAP Results",
-            f"{'=' * 50}",
-            f"Target: {self.target_col}",
-            f"Features used: {self.n_features}",
-            f"Walk-forward CV R² (test):  {self.mean_test_r2:.4f} ± {self.std_test_r2:.4f}",
-            f"Walk-forward CV R² (train): {self.mean_train_r2:.4f}",
-            f"Walk-forward CV MAE (test): {self.mean_test_mae:.6f}",
-            f"Overfit gap (train - test): {self.mean_train_r2 - self.mean_test_r2:.4f}",
-            "",
-            "SHAP Feature Importance (mean |SHAP value|):",
-        ]
-        sorted_imp = sorted(
-            self.shap_importance.items(), key=lambda x: x[1], reverse=True
-        )
-        for name, imp in sorted_imp:
-            direction = self.shap_direction.get(name, 0)
-            arrow = "↑" if direction > 0 else "↓" if direction < 0 else "—"
-            lines.append(f"  {imp:.6f}  {arrow} {name}")
-
-        if self.shap_interactions_top:
-            lines.extend(["", "Top Feature Interactions (SHAP interaction values):"])
-            for pair in self.shap_interactions_top[:10]:
-                lines.append(
-                    f"  {pair['strength']:.6f}  {pair['feature_1']} × {pair['feature_2']}"
-                )
-
-        return "\n".join(lines)
-
     def save(self, path: str | None = None) -> str:
         if path is None:
             os.makedirs(RESULTS_DIR, exist_ok=True)
             target_tag = self.target_col.replace("target_", "")
             path = os.path.join(RESULTS_DIR, f"gbm_{target_tag}_results.json")
-        data = {
-            "target_col": self.target_col,
-            "n_features": self.n_features,
-            "features_used": self.features_used,
-            "model_params": self.model_params,
-            "fold_scores": self.fold_scores,
-            "mean_test_r2": self.mean_test_r2,
-            "std_test_r2": self.std_test_r2,
-            "mean_test_mae": self.mean_test_mae,
-            "mean_train_r2": self.mean_train_r2,
-            "shap_importance": self.shap_importance,
-            "shap_direction": self.shap_direction,
-            "shap_interactions_top": self.shap_interactions_top,
-        }
         with open(path, "w") as f:
-            json.dump(data, f, indent=2)
+            json.dump(asdict(self), f, indent=2)
         return path
+
+
+def _print_results(r: Stage2Results) -> None:
+    lines = [
+        "Stage 2 Gradient Boosting + SHAP Results",
+        f"{'=' * 50}",
+        f"Target: {r.target_col}",
+        f"Features used: {r.n_features}",
+        f"Walk-forward CV R² (test):  {r.mean_test_r2:.4f} ± {r.std_test_r2:.4f}",
+        f"Walk-forward CV R² (train): {r.mean_train_r2:.4f}",
+        f"Walk-forward CV MAE (test): {r.mean_test_mae:.6f}",
+        f"Overfit gap (train - test): {r.mean_train_r2 - r.mean_test_r2:.4f}",
+        "",
+        "SHAP Feature Importance (mean |SHAP value|):",
+    ]
+    for name, imp in sorted(r.shap_importance.items(), key=lambda x: x[1], reverse=True):
+        direction = r.shap_direction.get(name, 0)
+        arrow = "↑" if direction > 0 else "↓" if direction < 0 else "—"
+        lines.append(f"  {imp:.6f}  {arrow} {name}")
+    if r.shap_interactions_top:
+        lines.extend(["", "Top Feature Interactions (SHAP interaction values):"])
+        for pair in r.shap_interactions_top[:10]:
+            lines.append(f"  {pair['strength']:.6f}  {pair['feature_1']} × {pair['feature_2']}")
+    print("\n".join(lines))
 
 
 def _prepare_data(df: pd.DataFrame, features: list[str], target_col: str):
@@ -398,7 +378,8 @@ def run_stage2(
         shap_interactions_top=interactions,
     )
 
-    print(f"\n{results.summary()}")
+    print()
+    _print_results(results)
 
     if save:
         path = results.save()

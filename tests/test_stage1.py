@@ -167,7 +167,8 @@ class TestRunStage1:
 
 
 class TestStage1Results:
-    def test_summary_string(self):
+    def test_summary_string(self, capsys):
+        from models.stage1_lasso import _print_results
         results = Stage1Results(
             model_type="lasso",
             n_features_in=100,
@@ -181,9 +182,10 @@ class TestStage1Results:
             std_test_r2=0.005,
             mean_test_mae=0.005,
         )
-        summary = results.summary()
-        assert "Lasso" in summary
-        assert "feat_a" in summary
+        _print_results(results)
+        out = capsys.readouterr().out
+        assert "Lasso" in out
+        assert "feat_a" in out
 
     def test_save_and_load(self):
         results = Stage1Results(

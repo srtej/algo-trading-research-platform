@@ -40,12 +40,12 @@ class TestValidateConfig:
 
     def test_window_below_one_raises(self):
         bad_config = merge_config({"indicators": {"sma": {"windows": [0]}}})
-        with pytest.raises(ValueError, match="window must be >= 1"):
+        with pytest.raises(ValueError, match="out of range"):
             validate_config(bad_config)
 
     def test_window_exceeds_session_raises(self):
         bad_config = merge_config({"indicators": {"sma": {"windows": [BARS_PER_SESSION + 1]}}})
-        with pytest.raises(ValueError, match="exceeds bars per session"):
+        with pytest.raises(ValueError, match="out of range"):
             validate_config(bad_config)
 
     def test_macd_fast_ge_slow_raises(self):
@@ -73,7 +73,7 @@ class TestValidateConfig:
         bad_config = merge_config({
             "indicators": {"ma_deviation": {"windows": [-1], "types": ["sma"]}}
         })
-        with pytest.raises(ValueError, match="ma_deviation window out of range"):
+        with pytest.raises(ValueError, match="out of range"):
             validate_config(bad_config)
 
     def test_valid_custom_config_passes(self):

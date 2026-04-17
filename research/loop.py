@@ -41,10 +41,8 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
-import os
 import sys
 import time
-from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -53,8 +51,8 @@ _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
 
 from features import build_features, load_feature_matrix
-from models.stage1_lasso import run_stage1, Stage1Results
-from models.stage2_xgboost import run_stage2, Stage2Results
+from models.stage1_lasso import run_stage1
+from models.stage2_xgboost import run_stage2
 from research.mutations import MUTATIONS
 from research import evaluator, skeptic
 
@@ -62,69 +60,43 @@ EXPERIMENTS_DIR = _ROOT / "docs" / "experiments"
 INDEX_FILE = EXPERIMENTS_DIR / "index.json"
 
 
-# ── Experiment record ──────────────────────────────────────────────────────────
-
-@dataclass
-class ExperimentRecord:
-    id: str
-    description: str
-    timestamp: str
-    duration_s: float
-    tickers: list[str]
-    start: str
-    end: str
-    config_delta: dict
-    stage1_args: dict
-    stage2_args: dict
-    score: float
-    status: str          # PASS | FLAG | FAIL
-    skeptic_flags: list[str]
-    summary: dict        # flat metrics for display
-    stage1_json: dict    # full Stage1Results serialised
-    stage2_json: dict    # full Stage2Results serialised
-
-
 # ── Index persistence ──────────────────────────────────────────────────────────
 
-def load_index() -> dict[str, ExperimentRecord]:
+def load_index() -> dict[str, dict]:
     if not INDEX_FILE.exists():
         return {}
-    raw = json.loads(INDEX_FILE.read_text())
-    return {k: ExperimentRecord(**v) for k, v in raw.items()}
+    return json.loads(INDEX_FILE.read_text())
 
 
-def save_index(index: dict[str, ExperimentRecord]) -> None:
+def save_index(index: dict[str, dict]) -> None:
     EXPERIMENTS_DIR.mkdir(parents=True, exist_ok=True)
-    INDEX_FILE.write_text(
-        json.dumps({k: dataclasses.asdict(v) for k, v in index.items()}, indent=2)
-    )
+    INDEX_FILE.write_text(json.dumps(index, indent=2))
 
 
 # ── Per-experiment markdown log ────────────────────────────────────────────────
 
-def write_experiment_log(rec: ExperimentRecord) -> None:
+def write_experiment_log(rec: dict) -> None:
     EXPERIMENTS_DIR.mkdir(parents=True, exist_ok=True)
-    s = rec.summary
+    s = rec["summary"]
     lines = [
-        f"# {rec.id}: {rec.description}",
+        f"# {rec['id']}: {rec['description']}",
         "",
-        f"**Status:** {rec.status}  ",
-        f"**Score:** {rec.score:.6f}  ",
-        f"**Timestamp:** {rec.timestamp}  ",
-        f"**Duration:** {rec.duration_s:.0f}s  ",
-        f"**Tickers:** {', '.join(rec.tickers)}  ",
-        f"**Period:** {rec.start} → {rec.end}  ",
+        f"**Status:** {rec['status']}  ",
+        f"**Score:** {rec['score']:.6f}  ",
+        f"**Timestamp:** {rec['timestamp']}  ",
+        f"**Duration:** {rec['duration_s']:.0f}s  ",
+        f"**Tickers:** {', '.join(rec['tickers'])}  ",
+        f"**Period:** {rec['start']} → {rec['end']}  ",
         "",
         "## What Changed",
         "",
     ]
-    has_change = rec.config_delta or rec.stage1_args or rec.stage2_args
-    if has_change:
-        if rec.config_delta:
-            lines.append(f"- Feature config override: `{json.dumps(rec.config_delta)}`")
-        for k, v in rec.stage1_args.items():
+    if rec["config_delta"] or rec["stage1_args"] or rec["stage2_args"]:
+        if rec["config_delta"]:
+            lines.append(f"- Feature config override: `{json.dumps(rec['config_delta'])}`")
+        for k, v in rec["stage1_args"].items():
             lines.append(f"- Stage 1 `{k}`: `{v}`")
-        for k, v in rec.stage2_args.items():
+        for k, v in rec["stage2_args"].items():
             lines.append(f"- Stage 2 `{k}`: `{v}`")
     else:
         lines.append("_(none — baseline)_")
@@ -152,19 +124,14 @@ def write_experiment_log(rec: ExperimentRecord) -> None:
         sign = "+" if direction >= 0 else "−"
         lines.append(f"| `{feat}` | {imp:.6f} | {sign}{abs(direction):.2f} |")
 
-    lines += [
-        "",
-        "## Skeptic Flags",
-        "",
-    ]
-    if rec.skeptic_flags:
-        for flag in rec.skeptic_flags:
+    lines += ["", "## Skeptic Flags", ""]
+    if rec["skeptic_flags"]:
+        for flag in rec["skeptic_flags"]:
             lines.append(f"- ⚠ {flag}")
     else:
         lines.append("_(none)_")
 
-    log_path = EXPERIMENTS_DIR / f"{rec.id}.md"
-    log_path.write_text("\n".join(lines) + "\n")
+    (EXPERIMENTS_DIR / f"{rec['id']}.md").write_text("\n".join(lines) + "\n")
 
 
 # ── Core experiment runner ─────────────────────────────────────────────────────
@@ -176,7 +143,7 @@ def run_experiment(
     end: str,
     force_rebuild: bool = False,
     sparsity_penalty: float = 0.02,
-) -> ExperimentRecord:
+) -> dict:
     exp_id = mut["id"]
     desc = mut["description"]
     config_delta: dict = mut["config_delta"]
@@ -200,7 +167,6 @@ def run_experiment(
             config=config_delta if config_delta else None,
             save=True,
         )
-        # After build, merge in target from newly written targets dir
         df = load_feature_matrix(tickers, start, end, target=target_name)
     else:
         print("\n[Quant] Loading pre-computed features...")
@@ -228,22 +194,21 @@ def run_experiment(
         save=True,
     )
     s1_kwargs.update(s1_overrides)
-    s1: Stage1Results = run_stage1(df, **s1_kwargs)
+    s1 = run_stage1(df, **s1_kwargs)
 
     if s1.n_features_selected == 0:
         print("  [Skeptic] 0 features selected — skipping Stage 2")
         duration = time.time() - t0
-        rec = ExperimentRecord(
-            id=exp_id, description=desc,
-            timestamp=datetime.now().isoformat(), duration_s=round(duration, 1),
-            tickers=tickers, start=start, end=end,
-            config_delta=config_delta, stage1_args=s1_overrides, stage2_args=s2_overrides,
-            score=float("-inf"), status="FLAG",
-            skeptic_flags=["NO_FEATURES: Stage 1 selected 0 features"],
-            summary={"n_features_in": s1.n_features_in, "n_features_selected": 0},
-            stage1_json=json.loads(json.dumps(dataclasses.asdict(s1) if hasattr(s1, '__dataclass_fields__') else {}, default=str)),
-            stage2_json={},
-        )
+        rec = {
+            "id": exp_id, "description": desc,
+            "timestamp": datetime.now().isoformat(), "duration_s": round(duration, 1),
+            "tickers": tickers, "start": start, "end": end,
+            "config_delta": config_delta, "stage1_args": s1_overrides, "stage2_args": s2_overrides,
+            "score": float("-inf"), "status": "FLAG",
+            "skeptic_flags": ["NO_FEATURES: Stage 1 selected 0 features"],
+            "summary": {"n_features_in": s1.n_features_in, "n_features_selected": 0},
+            "stage1_json": dataclasses.asdict(s1), "stage2_json": {},
+        }
         write_experiment_log(rec)
         return rec
 
@@ -251,7 +216,7 @@ def run_experiment(
     print(f"\n[Quant] Stage 2 — gradient boosting on {s1.n_features_selected} features...")
     s2_target = s2_overrides.get("target_col", target_col)
     s2_gbm_params = s2_overrides.get("gbm_params", {"max_depth": 2, "learning_rate": 0.01, "max_iter": 300})
-    s2: Stage2Results = run_stage2(
+    s2 = run_stage2(
         df,
         features=s1.selected_features,
         target_col=s2_target,
@@ -260,13 +225,13 @@ def run_experiment(
         min_train_days=60,
         embargo_days=1,
         gbm_params=s2_gbm_params,
-        compute_interactions=False,  # fast mode; enable manually when needed
+        compute_interactions=False,
         save=True,
     )
 
     # ── Evaluate + Skeptic check ───────────────────────────────────────────────
     composite = evaluator.score(s1, s2)
-    summary_obj = evaluator.summarize(s1, s2)
+    summary = evaluator.summarize(s1, s2)
     flags = skeptic.check(s1, s2)
 
     print(f"\n[Skeptic] {'CLEAN' if not flags else f'{len(flags)} flag(s)'}")
@@ -274,39 +239,28 @@ def run_experiment(
         print(f"  ⚠ {f}")
 
     duration = time.time() - t0
-    status = "FLAG" if flags else "PASS"
-
-    summary_dict = dataclasses.asdict(summary_obj)
-    summary_dict["top_features"] = summary_obj.top_features  # list of tuples
-
-    # Serialise result objects to plain dicts for JSON storage
-    def _to_dict(obj):
-        if hasattr(obj, "__dataclass_fields__"):
-            return dataclasses.asdict(obj)
-        return {}
-
-    rec = ExperimentRecord(
-        id=exp_id, description=desc,
-        timestamp=datetime.now().isoformat(), duration_s=round(duration, 1),
-        tickers=tickers, start=start, end=end,
-        config_delta=config_delta, stage1_args=s1_overrides, stage2_args=s2_overrides,
-        score=round(composite, 6), status=status,
-        skeptic_flags=flags,
-        summary=summary_dict,
-        stage1_json=_to_dict(s1),
-        stage2_json=_to_dict(s2),
-    )
+    rec = {
+        "id": exp_id, "description": desc,
+        "timestamp": datetime.now().isoformat(), "duration_s": round(duration, 1),
+        "tickers": tickers, "start": start, "end": end,
+        "config_delta": config_delta, "stage1_args": s1_overrides, "stage2_args": s2_overrides,
+        "score": round(composite, 6), "status": "FLAG" if flags else "PASS",
+        "skeptic_flags": flags,
+        "summary": summary,
+        "stage1_json": dataclasses.asdict(s1),
+        "stage2_json": dataclasses.asdict(s2),
+    }
     write_experiment_log(rec)
-    print(f"\n  Score: {composite:.6f}  |  Status: {status}  |  Duration: {duration:.0f}s")
+    print(f"\n  Score: {composite:.6f}  |  Status: {rec['status']}  |  Duration: {duration:.0f}s")
     return rec
 
 
 # ── Review table printer ───────────────────────────────────────────────────────
 
-def print_review(batch_ids: set[str], index: dict[str, ExperimentRecord]) -> None:
+def print_review(batch_ids: set[str], index: dict[str, dict]) -> None:
     all_recs = sorted(
         index.values(),
-        key=lambda r: r.score if r.score != float("-inf") else -999,
+        key=lambda r: r["score"] if r["score"] != float("-inf") else -999,
         reverse=True,
     )
 
@@ -318,33 +272,33 @@ def print_review(batch_ids: set[str], index: dict[str, ExperimentRecord]) -> Non
     print(f"  {'─' * 10} {'─' * 38} {'─' * 8} {'─' * 8} {'─' * 7} {'─' * 4} {'─' * 8}")
 
     for rec in all_recs:
-        s = rec.summary
+        s = rec["summary"]
         r2 = s.get("s2_r2", 0.0)
         gap = s.get("overfitting_gap", 0.0)
         n_sel = s.get("n_features_selected", "?")
-        marker = " ◀" if rec.id in batch_ids else ""
-        flag_marker = " ⚠" if rec.skeptic_flags else ""
+        marker = " ◀" if rec["id"] in batch_ids else ""
+        flag_marker = " ⚠" if rec["skeptic_flags"] else ""
         print(
-            f"  {rec.id:<10} {rec.description[:38]:<38} "
-            f"{rec.score:>8.5f} {r2:>8.5f} {gap:>7.5f} {str(n_sel):>4} "
-            f"{rec.status:<8}{marker}{flag_marker}"
+            f"  {rec['id']:<10} {rec['description'][:38]:<38} "
+            f"{rec['score']:>8.5f} {r2:>8.5f} {gap:>7.5f} {str(n_sel):>4} "
+            f"{rec['status']:<8}{marker}{flag_marker}"
         )
 
     if batch_ids:
         batch_recs = [index[i] for i in batch_ids if i in index]
         if batch_recs:
-            best = max(batch_recs, key=lambda r: r.score)
-            print(f"\n  Best this batch : {best.id} — {best.description}")
-            print(f"  Score           : {best.score:.6f}  |  "
-                  f"R²(test)={best.summary.get('s2_r2', 0):.5f}  |  "
-                  f"Gap={best.summary.get('overfitting_gap', 0):.5f}")
+            best = max(batch_recs, key=lambda r: r["score"])
+            print(f"\n  Best this batch : {best['id']} — {best['description']}")
+            print(f"  Score           : {best['score']:.6f}  |  "
+                  f"R²(test)={best['summary'].get('s2_r2', 0):.5f}  |  "
+                  f"Gap={best['summary'].get('overfitting_gap', 0):.5f}")
 
-    flagged = [r for r in all_recs if r.id in batch_ids and r.skeptic_flags]
+    flagged = [r for r in all_recs if r["id"] in batch_ids and r["skeptic_flags"]]
     if flagged:
         print(f"\n  Skeptic flags this batch:")
         for rec in flagged:
-            for flag in rec.skeptic_flags:
-                print(f"    [{rec.id}] {flag}")
+            for flag in rec["skeptic_flags"]:
+                print(f"    [{rec['id']}] {flag}")
 
     print(f"\n  Logs: docs/experiments/")
 
@@ -378,8 +332,6 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.list:
-        if not (args.tickers and args.start and args.end):
-            pass  # --list doesn't need them
         print(f"\n{'ID':<10} {'needs_rebuild':<14} Description")
         print(f"{'─' * 10} {'─' * 14} {'─' * 50}")
         for m in MUTATIONS:
@@ -387,12 +339,11 @@ def main() -> None:
             print(f"{m['id']:<10} {rb:<14} {m['description']}")
         return
 
-    if not args.list and not (args.tickers and args.start and args.end):
+    if not (args.tickers and args.start and args.end):
         parser.error("--tickers, --start, and --end are required unless using --list")
 
     index = load_index()
 
-    # Handle --rerun: remove from index so it re-runs
     if args.rerun:
         if args.rerun in index:
             del index[args.rerun]
@@ -401,7 +352,6 @@ def main() -> None:
         else:
             print(f"  {args.rerun} not in completed experiments.")
 
-    # Build pending queue
     pending = [m for m in MUTATIONS if m["id"] not in index]
     if args.from_exp:
         start_ids = [m["id"] for m in MUTATIONS]
@@ -446,22 +396,22 @@ def main() -> None:
                 print(f"\n  ERROR in {mut['id']}: {exc}")
                 import traceback
                 traceback.print_exc()
-                rec = ExperimentRecord(
-                    id=mut["id"], description=mut["description"],
-                    timestamp=datetime.now().isoformat(), duration_s=0,
-                    tickers=args.tickers, start=args.start, end=args.end,
-                    config_delta=mut["config_delta"],
-                    stage1_args=mut["stage1_args"],
-                    stage2_args=mut["stage2_args"],
-                    score=float("-inf"), status="FAIL",
-                    skeptic_flags=[f"EXCEPTION: {exc}"],
-                    summary={}, stage1_json={}, stage2_json={},
-                )
+                rec = {
+                    "id": mut["id"], "description": mut["description"],
+                    "timestamp": datetime.now().isoformat(), "duration_s": 0,
+                    "tickers": args.tickers, "start": args.start, "end": args.end,
+                    "config_delta": mut["config_delta"],
+                    "stage1_args": mut["stage1_args"],
+                    "stage2_args": mut["stage2_args"],
+                    "score": float("-inf"), "status": "FAIL",
+                    "skeptic_flags": [f"EXCEPTION: {exc}"],
+                    "summary": {}, "stage1_json": {}, "stage2_json": {},
+                }
 
             index[mut["id"]] = rec
             save_index(index)
             batch_ids.add(mut["id"])
-            force_rebuild = False  # only force on the first experiment of the run
+            force_rebuild = False
 
         print_review(batch_ids, index)
 

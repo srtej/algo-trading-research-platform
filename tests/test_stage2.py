@@ -152,7 +152,8 @@ class TestRunStage2:
 
 
 class TestStage2Results:
-    def test_summary_string(self):
+    def test_summary_string(self, capsys):
+        from models.stage2_xgboost import _print_results
         results = Stage2Results(
             target_col="target_fwd_ret_6",
             n_features=5,
@@ -167,9 +168,10 @@ class TestStage2Results:
             shap_direction={"a": 0.5, "b": -0.3},
             shap_interactions_top=None,
         )
-        summary = results.summary()
-        assert "Gradient Boosting" in summary
-        assert "Overfit gap" in summary
+        _print_results(results)
+        out = capsys.readouterr().out
+        assert "Gradient Boosting" in out
+        assert "Overfit gap" in out
 
     def test_save_and_load(self):
         results = Stage2Results(

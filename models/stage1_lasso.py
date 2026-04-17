@@ -12,7 +12,7 @@ Usage:
 import json
 import os
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass
 
 import numpy as np
 import pandas as pd
@@ -47,48 +47,33 @@ class Stage1Results:
     std_test_r2: float
     mean_test_mae: float
 
-    def summary(self) -> str:
-        lines = [
-            f"Stage 1 {self.model_type.title()} Results",
-            f"{'=' * 40}",
-            f"Features in: {self.n_features_in} → selected: {self.n_features_selected}",
-            f"Alpha: {self.alpha:.6f}",
-        ]
-        if self.l1_ratio is not None:
-            lines.append(f"L1 ratio: {self.l1_ratio:.2f}")
-        lines.extend([
-            f"Walk-forward CV R²: {self.mean_test_r2:.4f} ± {self.std_test_r2:.4f}",
-            f"Walk-forward CV MAE: {self.mean_test_mae:.6f}",
-            "",
-            "Top features by |coefficient|:",
-        ])
-        sorted_coefs = sorted(
-            self.feature_coefs.items(), key=lambda x: abs(x[1]), reverse=True
-        )
-        for name, coef in sorted_coefs[:30]:
-            lines.append(f"  {coef:+.6f}  {name}")
-        return "\n".join(lines)
-
     def save(self, path: str | None = None) -> str:
         if path is None:
             os.makedirs(RESULTS_DIR, exist_ok=True)
             path = os.path.join(RESULTS_DIR, f"{self.model_type}_results.json")
-        data = {
-            "model_type": self.model_type,
-            "n_features_in": self.n_features_in,
-            "n_features_selected": self.n_features_selected,
-            "selected_features": self.selected_features,
-            "feature_coefs": self.feature_coefs,
-            "alpha": self.alpha,
-            "l1_ratio": self.l1_ratio,
-            "fold_scores": self.fold_scores,
-            "mean_test_r2": self.mean_test_r2,
-            "std_test_r2": self.std_test_r2,
-            "mean_test_mae": self.mean_test_mae,
-        }
         with open(path, "w") as f:
-            json.dump(data, f, indent=2)
+            json.dump(asdict(self), f, indent=2)
         return path
+
+
+def _print_results(r: Stage1Results) -> None:
+    lines = [
+        f"Stage 1 {r.model_type.title()} Results",
+        f"{'=' * 40}",
+        f"Features in: {r.n_features_in} → selected: {r.n_features_selected}",
+        f"Alpha: {r.alpha:.6f}",
+    ]
+    if r.l1_ratio is not None:
+        lines.append(f"L1 ratio: {r.l1_ratio:.2f}")
+    lines.extend([
+        f"Walk-forward CV R²: {r.mean_test_r2:.4f} ± {r.std_test_r2:.4f}",
+        f"Walk-forward CV MAE: {r.mean_test_mae:.6f}",
+        "",
+        "Top features by |coefficient|:",
+    ])
+    for name, coef in sorted(r.feature_coefs.items(), key=lambda x: abs(x[1]), reverse=True)[:30]:
+        lines.append(f"  {coef:+.6f}  {name}")
+    print("\n".join(lines))
 
 
 def _get_feature_cols(df: pd.DataFrame) -> list[str]:
@@ -375,7 +360,8 @@ def run_stage1(
         mean_test_mae=float(np.mean(mae_scores)),
     )
 
-    print(f"\n{results.summary()}")
+    print()
+    _print_results(results)
 
     if save:
         path = results.save()
