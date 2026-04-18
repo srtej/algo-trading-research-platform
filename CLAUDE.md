@@ -73,6 +73,10 @@ See `docs/decisions.md` (2026-04-05 entry) for full rationale.
   - `propose.py` — CLI: `python research/propose.py` — prints formatted experiment context for pasting into conversation
   - `evaluator.py` — composite scoring: R²(test) − overfit penalty − instability penalty + ICIR bonus; `summarize()` also returns IC/ICIR, per-year R²/IC, per-ticker R²/IC, feature selection stability
   - `skeptic.py` — QA checks: flags leakage, overfitting, instability, empty/bloated feature sets
+  - `eda_barrier_base_rate.py` — EDA for barrier-touch targets (P(+X% within H bars)); base rates by year, ticker, TOD, vol quartile
+  - `baseline_barrier_logit.py` — L1 logit baseline for barrier target; walk-forward; precision@top-K overall and within vol quartiles
+  - `pnl_barrier_strategy.py` — PnL backtest for barrier strategy (upper-only barrier, time-out exit, round-trip costs)
+  - `pnl_double_barrier.py` — triple-barrier PnL with two models (p_up, p_dn) and exit-rule comparison (triple / hold-to-timeout / upper-cap-only)
 - `data/raw/` — immutable source data (prices, constituents)
 - `data/processed/` — derived datasets:
   - `data/processed/features/` — indicator parquets (no target columns)
