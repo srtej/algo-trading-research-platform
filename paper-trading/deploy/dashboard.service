@@ -1,0 +1,38 @@
+# =============================================================================
+# dashboard.service — Systemd unit for the Streamlit paper-trading dashboard.
+#
+# Keeps the dashboard running permanently, auto-restarts on crash, and starts
+# on VM reboot. The YOUR_USERNAME and PROJECT_DIR placeholders are substituted
+# by install_dashboard_service.sh — do not edit them by hand.
+#
+# Installation (run from the VM, inside the paper-trading dir):
+#   bash deploy/install_dashboard_service.sh
+# =============================================================================
+
+[Unit]
+Description=Paper Trader Dashboard (Streamlit)
+After=network.target
+
+[Service]
+Type=simple
+User=YOUR_USERNAME
+WorkingDirectory=PROJECT_DIR
+ExecStart=PROJECT_DIR/venv/bin/streamlit run dashboard/app.py \
+    --server.port 8501 \
+    --server.address 0.0.0.0 \
+    --server.headless true \
+    --browser.gatherUsageStats false
+
+# Restart automatically if it crashes
+Restart=always
+RestartSec=10
+
+# Load .env so Alpaca keys are available
+EnvironmentFile=PROJECT_DIR/.env
+
+# Logging: view with: journalctl -u paper-trader-dashboard -f
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

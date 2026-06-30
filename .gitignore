@@ -4,6 +4,9 @@ data/raw/metadata/
 data/processed/
 data/cache/
 
+# SQLite databases (paper-trading harness: market data + order logs)
+*.db
+
 # Keep constituent CSVs in git (small, useful reference)
 # data/raw/sp500_constituents/
 
